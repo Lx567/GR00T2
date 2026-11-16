@@ -1,0 +1,121 @@
+@startuml GR00T2_Part2_Encoder_Tokenization
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam shadowing false
+skinparam ArrowColor #283593
+skinparam ArrowThickness 1.5
+skinparam componentStyle rectangle
+
+title **GR00T 2 架构详解 (第二部分): 特征编码与 Token 化层 (Encoders & Tokenization) 深度网络流程图**
+
+' ==================== 样式定义 ====================
+skinparam package {
+    BackgroundColor<<InPackage>> #F5F7FA
+    BorderColor<<InPackage>> #3949AB
+    BackgroundColor<<VAE>> #E8EAF6
+    BorderColor<<VAE>> #3F51B5
+    BackgroundColor<<VLM>> #EDE7F6
+    BorderColor<<VLM>> #5E35B1
+    BackgroundColor<<MLP>> #E0F2F1
+    BorderColor<<MLP>> #00897B
+    BackgroundColor<<SeqPack>> #FFF3E0
+    BorderColor<<SeqPack>> #E65100
+}
+
+skinparam component {
+    BackgroundColor<<InputNode>> #F1F8E9
+    BorderColor<<InputNode>> #558B2F
+    BackgroundColor<<VAEStandard>> #C5CAE9
+    BorderColor<<VAEStandard>> #283593
+    BackgroundColor<<VAETurbo>> #D1C4E9
+    BorderColor<<VAETurbo>> #512DA8
+    BackgroundColor<<VLMNode>> #D1C4E9
+    BorderColor<<VLMNode>> #4527A0
+    BackgroundColor<<MLPNode>> #B2DFDB
+    BorderColor<<MLPNode>> #00695C
+    BackgroundColor<<SeqNode>> #FFE0B2
+    BorderColor<<SeqNode>> #EF6C00
+    BackgroundColor<<TagRouter>> #FFF9C4
+    BorderColor<<TagRouter>> #F57F17
+}
+
+' ==================== 1. 来自第一层的标准化输入张量 ====================
+package "1. 来自多模态输入层的原始输入 (Inputs from Part 1)" <<InPackage>> {
+    component "**多视角历史视频张量 (Multi-view Video)**\n* 形状: [B, 4, 5, 3, 224, 320]\n* (Head + LWrist + RWrist + Bottom)" as InVideo <<InputNode>>
+    component "**自然语言指令字符串 (Language Goal Prompt)**\n* 示例: 'Flip GR00T 1 to 2' / 'Assemble toy tractor'" as InLang <<InputNode>>
+    component "**机器人本体状态特征向量 (Proprioceptive State)**\n* 形状: [B, D_state] (YAM 32-D, Dexter 62-D, G1)" as InState <<InputNode>>
+    component "**带噪潜变量与前缀动作 (Noisy Latents & Prefix)**\n* 待去噪未来视频潜变量: z_future^(k)\n* 带噪动作块与 RTC 前缀: a^(k) ∈ R^(H × D_action)" as InNoise <<InputNode>>
+    component "**本体标识元标签 (Embodiment Tag)**\n* 样本元数据: 'yam' | 'dexter' | 'g1' | 'dexumi' | 'human'" as InTag <<TagRouter>>
+}
+
+' ==================== 2. 视频压缩与视觉 Token 化 ====================
+package "2. 冻结视频压缩编码器与 Patch 化 (Frozen Video VAE & Patchification)" <<VAE>> {
+
+    package "两种 VAE 架构选型 (Architecture Variants)" {
+        component "**GR00T 2 标准版: Wan 2.1 Video VAE (Frozen)**\n* **时间压缩**: 4× 压缩率 (Temporal Downsampling)\n* **空间压缩**: 8× × 8× 空间下采样\n* **潜变量网格**: 224/8 × 320/8 = **28 × 40** (通道 C_latent = 16)\n* **Patch 切分**: 2 × 2 空间 Patch 化\n* **Token 产量**: (28/2) × (40/2) = **280 Tokens / 潜帧 · 相机**\n* **适用场景**: 高精度装配、微米/毫米级灵巧操作" as WanStd <<VAEStandard>>
+
+        component "**GR00T 2 Turbo 轻量版: Wan 2.2 Video VAE (Frozen)**\n* **时间压缩**: 4× 压缩率 (Temporal Downsampling)\n* **空间压缩**: 16× × 16× 空间下采样 (网格面积缩小 4×)\n* **潜变量网格**: 224/16 × 320/16 = **14 × 20** (通道 C_latent = 16)\n* **Patch 切分**: 2 × 2 空间 Patch 化\n* **Token 产量**: (14/2) × (20/2) = **70 Tokens / 潜帧 · 相机**\n* **优势**: 视觉序列长度骤减 75%，计算复杂度显著压低\n* **适用场景**: 双足人形机载实时控制 (Jetson AGX Thor 124ms)" as WanTurbo <<VAETurbo>>
+    }
+
+    component "**线性投影与视角嵌入注入 (Linear Projector & View Embeddings)**\n* **维度投影**: 将 Patch Flatten 向量线性投影到 Transformer 隐藏宽度 D\n* **可学习视角嵌入 (Learned View Embeddings)**: 叠加 1D 可学习向量 e_view ∈ R^D\n  - Head 视点嵌入 (e_head)\n  - Left Wrist 视点嵌入 (e_lwrist)\n  - Right Wrist 视点嵌入 (e_rwrist)\n  - Bottom 视点嵌入 (e_bottom)\n* **作用**: 赋予单一 Transformer 区分物理几何与三维相对相机位姿的能力\n* **时空位置编码**: 叠加 3D 时空 RoPE / 可学习位置编码 (Temporal + Spatial)" as ViewEmbed <<VAEStandard>>
+}
+
+' ==================== 3. 语言语义特征提取 ====================
+package "3. 冻结语言视觉模型文本编码器 (Frozen VLM Text Encoder)" <<VLM>> {
+    component "**Cosmos-Reason1 语言编码器 (Frozen Cosmos-Reason1 VLM)**\n* 基座架构: 大规模多模态视觉-语言模型 (7B/14B 级) 文本编码主干\n* 词表与分词: 稠密语义 Tokenizer 与双向语义注意力抽取\n* 输出特征: 文本语义嵌入矩阵 H_text ∈ R^(L_text × D_text)" as CosmosVLM <<VLMNode>>
+
+    component "**指令嵌入跨步缓存机制 (Instruction Embedding Cache)**\n* **优化逻辑**: 在长程控制序列中，高层指令字符串通常跨步保持不变\n* **执行机理**: 仅在任务起始或指令变更时执行一次文本前向提取；\n  后续所有控制步与去噪步直接从显存缓存复用 H_text 与 K/V 投影\n* **收益**: 消除 100% 重复文本编码推理耗时" as LangCache <<VLMNode>>
+}
+
+' ==================== 4. 本体专属轻量级适配层 ====================
+package "4. 本体专属多层感知机适配层 (Embodiment-Specific MLPs)" <<MLP>> {
+    component "**动态本体路由器 (Dynamic Embodiment Router)**\n根据元数据 'Embodiment Tag' 动态挂载对应的参数分支权重" as EmbodimentRouter <<TagRouter>>
+
+    package "本体状态投影层 (State Encoder MLPs)" {
+        component "**State Encoder MLP 权重矩阵库**\n* 3层 MLP 架构: Linear(D_state, D_mid) → LayerNorm → GELU → Linear(D_mid, D)\n* **YAM 分支**: 32-D → 1 × D 状态 Token\n* **Dexter 分支**: 62-D → 1 × D 状态 Token\n* **Unitree G1 分支**: 全身状态 → 状态 Token\n* **DexUMI 分支**: 16-D 关节 + 触觉 → 状态 Token\n* 输出: E_state ∈ R^(1 × D)" as StateMLP <<MLPNode>>
+    }
+
+    package "动作块与前缀投影层 (Action Encoder MLPs)" {
+        component "**Action Encoder MLP 权重矩阵库**\n* 3层 MLP 架构: Linear(D_action, D_mid) → GELU → Linear(D_mid, D)\n* 接收带噪动作块 a^(k) 与 RTC 前缀 a_prefix\n* 时间步动作位置编码 (Action Temporal Positional Embedding)\n* **YAM 分支**: 32-D 动作 → H × D 动作 Tokens (H=48)\n* **Dexter 分支**: 62-D 动作 → H × D 动作 Tokens (H=48)\n* **DexUMI 分支**: 16-D + 力矩 → H × D 动作 Tokens (H=40)\n* **G1 分支**: SONIC 潜变量 → H × D 动作 Tokens (H=80)\n* 输出: E_action^(k) ∈ R^(H × D)" as ActionMLP <<MLPNode>>
+    }
+}
+
+' ==================== 5. 单序列 Token 打包与格式化 ====================
+package "5. 单一序列多模态融合装配 (Unified Sequence Token Assembly)" <<SeqPack>> {
+    component "**多模态单序列拼接器 (Unified Sequence Concatenator)**\n将各模态 Tokens 线性排布为单一扁平序列进入 2B DiT:\n\n**Sequence Layout**:\n[ Z_hist (历史视觉 Context Tokens) |\n  Z_future^(k) (待预测未来视觉潜变量 Tokens) |\n  E_state (机器人当前本体状态 Token) |\n  E_action^(k) (待去噪未来动作块 Tokens) ]\n\n* **GR00T 2 标准版序列长度**: 4路相机 × 5帧 × 280 = 5,600 视觉 Tokens + 1 状态 + 48 动作\n* **GR00T 2 Turbo 序列长度**: 4路相机 × 5帧 × 70 = 1,400 视觉 Tokens + 1 状态 + 48 动作 (缩短 75%)" as SeqAssembler <<SeqNode>>
+}
+
+' ==================== 数据流连接 ====================
+InVideo --> WanStd : 标准版选用 (Wan 2.1)
+InVideo --> WanTurbo : Turbo轻量版选用 (Wan 2.2)
+
+WanStd --> ViewEmbed : 潜空间 Patch (280 tokens/帧)
+WanTurbo --> ViewEmbed : 潜空间 Patch (70 tokens/帧)
+ViewEmbed --> SeqAssembler : Z_hist (历史视觉 Context Tokens)
+
+InNoise --> ViewEmbed : 未来视频带噪潜变量 z_future^(k)
+ViewEmbed --> SeqAssembler : Z_future^(k) (未来待预测视觉 Tokens)
+
+InLang --> CosmosVLM : 输入指令文本
+CosmosVLM --> LangCache : 首次前向生成语义矩阵
+LangCache --> CosmosVLM : 后续控制步直接命中缓存
+
+InTag --> EmbodimentRouter : 传递本体标识
+EmbodimentRouter ..> StateMLP : 激活特定本体权重
+EmbodimentRouter ..> ActionMLP : 激活特定本体权重
+
+InState --> StateMLP : 原始状态向量
+StateMLP --> SeqAssembler : E_state (1 × D 状态 Token)
+
+InNoise --> ActionMLP : 带噪动作块 a^(k) & RTC 前缀
+ActionMLP --> SeqAssembler : E_action^(k) (H × D 动作 Tokens)
+
+' ==================== 退出到第三层 ====================
+interface "送入第三层: 2B 联合世界-动作扩散 Transformer\n(Unified Token Sequence [X] & Text K/V [H_text])" as ToPart3
+SeqAssembler --> ToPart3 : 统一多模态 Token 序列 X ∈ R^(N_total × D)
+LangCache --> ToPart3 : 语言语义特征矩阵 H_text (供交叉注意力查询)
+
+@enduml
+

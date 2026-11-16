@@ -1,0 +1,143 @@
+@startuml GR00T2_Part3_Core_Backbone_DiT
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam shadowing false
+skinparam ArrowColor #D84315
+skinparam ArrowThickness 1.5
+skinparam componentStyle rectangle
+
+title **GR00T 2 架构详解 (第三部分): 2B 联合世界-动作扩散 Transformer (DiT Backbone) 深度网络流程图**
+
+' ==================== 样式定义 ====================
+skinparam package {
+    BackgroundColor<<InPackage>> #FFF8E1
+    BorderColor<<InPackage>> #FF8F00
+    BackgroundColor<<DiT>> #FFF3E0
+    BorderColor<<DiT>> #E65100
+    BackgroundColor<<Attn>> #FFE0B2
+    BorderColor<<Attn>> #BF360C
+    BackgroundColor<<Flow>> #FBE9E7
+    BorderColor<<Flow>> #C62828
+    BackgroundColor<<Loop>> #FFECB3
+    BorderColor<<Loop>> #FF6F00
+}
+
+skinparam component {
+    BackgroundColor<<SeqIn>> #FFE082
+    BorderColor<<SeqIn>> #FF8F00
+    BackgroundColor<<AdaLN>> #FFCCBC
+    BorderColor<<AdaLN>> #D84315
+    BackgroundColor<<VidAttn>> #FFAB91
+    BorderColor<<VidAttn>> #BF360C
+    BackgroundColor<<ActAttn>> #FF8A65
+    BorderColor<<ActAttn>> #D84315
+    BackgroundColor<<CrossAttn>> #E1BEE7
+    BorderColor<<CrossAttn>> #6A1B9A
+    BackgroundColor<<FFN>> #FFE0B2
+    BorderColor<<FFN>> #E65100
+    BackgroundColor<<Cache>> #C8E6C9
+    BorderColor<<Cache>> #2E7D32
+    BackgroundColor<<MathBox>> #F5F5F5
+    BorderColor<<MathBox>> #616161
+}
+
+' ==================== 1. 输入数据与去噪时间步注入 ====================
+package "1. 骨干网输入接口与去噪时间步编码 (Input Sequence & Timestep Modulation)" <<InPackage>> {
+    component "**多模态单序列输入 (Unified Multi-modal Sequence X)**\n[ Z_hist (历史视觉 Context) |\n  Z_future^(k) (未来待预测视觉 Latents) |\n  E_state (本体状态 Token) |\n  E_action^(k) (待去噪动作块 Tokens) ]\n* 形状: X ∈ R^(N_total × D), D = 2048 (Cosmos-Predict2.5-2B 维度)" as InSeq <<SeqIn>>
+
+    component "**连续去噪时间步 (Flow Matching Timestep τ)**\n* 归一化时间流: τ ∈ [0, 1]\n* 视频流时间步 τ_video 与 动作流时间步 τ_action (可异步解耦)" as InTimestep <<SeqIn>>
+
+    component "**自适应时间步调制发生器 (AdaLN-Zero Timestep Embedding)**\n* 正弦时间编码 (Sinusoidal Positional Embedding) + 2层 MLP\n* 生成缩放与位移参数: [γ, β, α] 用于调制每一个 Transformer Block" as AdaLNGen <<AdaLN>>
+
+    component "**语言语义特征输入 (Cosmos-Reason1 Text Features)**\n* 矩阵: H_text ∈ R^(L_text × D_text)\n* 作为所有 Block 语言交叉注意力的全局 Key/Value 来源" as InText <<CrossAttn>>
+}
+
+' ==================== 2. Cosmos-Predict2.5-2B 核心 DiT Block 结构 ====================
+package "2. 联合扩散 Transformer 块内部细部架构 (DiT Block Layer Structure × L 层)" <<DiT>> {
+
+    component "**自适应层归一化 (AdaLN-Zero 1)**\n* 调制公式: X_norm = AdaLN(X, γ_1, β_1) = γ_1 ⊙ LayerNorm(X) + β_1" as BlockAdaLN1 <<AdaLN>>
+
+    package "核心双向/单向多头注意力路由机制 (Attention Routing)" <<Attn>> {
+        component "**时空跨相机视觉自注意力 (Spatiotemporal Video Self-Attention)**\n* **注意力覆盖**: 历史所有相机帧 + 未来预测所有相机帧 (跨越时间与空间全连通)\n* **物理因果**: 建立多视点三维几何一致性与未来场景动态因果演化\n* **算子**: 闪存注意力 (FlashAttention-3) 加速计算" as VidSelfAttn <<VidAttn>>
+
+        component "**动作-视觉全局注意力 (Action-to-Video Attention) [核心机制]**\n* **Query**: 动作 Tokens E_action^(k)\n* **Key / Value**: 动作 Tokens + **所有视觉 Tokens (含正在生成的未来视频 Z_future^(k))**\n* **核心突破 (WAM vs VLA)**:\n  - 传统 VLA 动作仅以历史图像为条件；\n  - **GR00T 2 动作直接跟随模型在潜空间脑海中想象出来的未来物理世界！**\n  - 动作生成受到未来物体轨迹、手部接触因果演化的显式约束" as ActVidAttn <<ActAttn>>
+    }
+
+    component "**残差连接与门控缩放 (Residual Add 1)**\n* X = X + α_1 ⊙ Attention_Out" as ResAdd1 <<AdaLN>>
+
+    component "**自适应层归一化 (AdaLN-Zero 2)**\n* X_norm2 = AdaLN(X, γ_2, β_2)" as BlockAdaLN2 <<AdaLN>>
+
+    component "**语言交叉注意力层 (Language Cross-Attention)**\n* **Query**: 经自注意力混合后的视觉与动作 Tokens\n* **Key / Value**: 来自 Cosmos-Reason1 的指令特征 H_text\n* **作用**: 将高层任务语义和操作目标对齐注入物理世界与动作空间" as LangCrossAttn <<CrossAttn>>
+
+    component "**残差连接 (Residual Add 2)**\n* X = X + α_2 ⊙ Cross_Attention_Out" as ResAdd2 <<AdaLN>>
+
+    component "**自适应层归一化 (AdaLN-Zero 3)**\n* X_norm3 = AdaLN(X, γ_3, β_3)" as BlockAdaLN3 <<AdaLN>>
+
+    component "**前馈网络 (Feed-Forward Network / SwiGLU FFN)**\n* 扩展比例 4×, 采用 SwiGLU / GEGLU 门控非线性激活\n* 输出后经 α_3 门控并加回残差" as FFNBlock <<FFN>>
+}
+
+' ==================== 3. 流匹配去噪理论与联合训练目标 ====================
+package "3. 流匹配 (Flow Matching) 目标与向量场预测" <<Flow>> {
+    component "**流匹配数学基础 (Flow Matching Formulation)**\n* 线性最优传输路径: x_τ = (1 - τ) x_0 + τ x_1\n* 真实边际速度场: u_τ(x_1 | x_0) = x_1 - x_0\n* 网络联合输出双模态速度场: v_θ(X_τ, τ) = [ v_θ^(v) (视频向量场) , v_θ^(a) (动作向量场) ]" as FMTheory <<MathBox>>
+
+    component "**联合优化多源损失函数 (Joint Flow Matching Loss)**\n* 视频流匹配损失: L_video(θ) = E || v_θ^(v) - (z_1 - z_0) ||²\n* 动作流匹配损失: L_action(θ) = E || v_θ^(a) - (a_1 - a_0) ||²\n* **总损失**: L(θ) = λ_v · L_video(θ) + λ_a · L_action(θ)\n* **多源动态权重**:\n  - 纯人类视频 (Human-1M): λ_a = 0 (仅反向传播世界模型视频演化)\n  - 机器人真机/遥操作数据 (Teleop/UMI): λ_v > 0 且 λ_a > 0 (联合更新)" as FMLoss <<MathBox>>
+}
+
+' ==================== 4. 推理阶段极速流匹配去噪与 K/V 缓存复用 ====================
+package "4. 极速推理去噪循环与 K/V 缓存复用 (Inference Denoising & KV Reuse)" <<Loop>> {
+
+    component "**极少步数收敛配方 (Few-Step Denoising)**\n* **标准版配方**: **2v4a** (2 步视频去噪 + 4 步动作去噪)\n* **Turbo轻量版**: **1v2a** (1 步视频去噪 + 2 步动作去噪)\n* 单一控制步内多步迭代循环" as StepRecipe <<Loop>>
+
+    package "交替 K/V 缓存复用管线 (Alternating Joint & Cached Passes)" {
+        component "**k=0 (Joint Pass)**\n* 全序列前向: 同时更新视频 Latents 与动作 Tokens\n* **缓存生成**: 将视频 Attention 的 Key 和 Value 存入专用显存缓冲区" as Pass0 <<Cache>>
+
+        component "**k=1 (Cached Pass)**\n* **冻结视频更新**: 跳过视频潜变量计算\n* **K/V 复用**: 动作 Tokens 直接读取 k=0 缓存的视频 Key 和 Value\n* **收益**: 消除 70%+ 计算量，动作快速前进一步" as Pass1 <<Cache>>
+
+        component "**k=2 (Joint Pass)**\n* 联合更新: 再次同时更新视频与动作\n* **缓存刷新**: 用最新视频潜变量重构并覆盖 Key/Value 缓存" as Pass2 <<Cache>>
+
+        component "**k=3 (Cached Pass)**\n* 再次复用: 仅更新动作 Tokens，复用 k=2 的 Key/Value 缓存" as Pass3 <<Cache>>
+    }
+
+    component "**去噪终止与特征分离 (Final Latents Extraction)**\n* 提取完全去噪的未来视频潜变量: z_future^*\n* 提取完全去噪的动作 Token 序列: E_action^*" as OutDenoised <<SeqIn>>
+}
+
+' ==================== 连接关系 ====================
+InSeq --> BlockAdaLN1
+InTimestep --> AdaLNGen
+AdaLNGen ..> BlockAdaLN1 : 注入 γ_1, β_1
+AdaLNGen ..> BlockAdaLN2 : 注入 γ_2, β_2
+AdaLNGen ..> BlockAdaLN3 : 注入 γ_3, β_3
+
+BlockAdaLN1 --> VidSelfAttn : 视频 Tokens 互相时空全连接
+VidSelfAttn --> ActVidAttn : 视频特征传入动作-视频交叉流
+BlockAdaLN1 --> ActVidAttn : 动作 Tokens 接入 Query
+ActVidAttn --> ResAdd1
+
+ResAdd1 --> BlockAdaLN2
+BlockAdaLN2 --> LangCrossAttn : Query 来自混合 Tokens
+InText --> LangCrossAttn : Key, Value 来自 Cosmos-Reason1 缓存
+LangCrossAttn --> ResAdd2
+
+ResAdd2 --> BlockAdaLN3
+BlockAdaLN3 --> FFNBlock
+FFNBlock --> ResAdd1 : (经由所有 L 层堆叠循环)
+
+' 流匹配与去噪循环连接
+FFNBlock --> FMTheory : 训练阶段计算向量场预测
+FMTheory --> FMLoss : 联合反向传播更新权重
+
+FFNBlock --> StepRecipe : 推理阶段进入多步迭代去噪
+StepRecipe --> Pass0
+Pass0 --> Pass1 : 传递视频 K/V 缓存
+Pass1 --> Pass2
+Pass2 --> Pass3 : 刷新并传递视频 K/V 缓存
+Pass3 --> OutDenoised
+
+' ==================== 退出到第四层 ====================
+interface "送入第四层: 解码与输出层 (Outputs @ Every Control Step)\n(z_future^* 去噪视频潜变量 & E_action^* 去噪动作Tokens)" as ToPart4
+OutDenoised --> ToPart4
+
+@enduml
+

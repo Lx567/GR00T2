@@ -1,0 +1,279 @@
+# ==============================================================================
+# GR00T 2: World-Action Model for Generalist Robotics — Master Configuration
+# ==============================================================================
+
+model_presets:
+  2B:
+    backbone: "Cosmos-Predict2.5-2B"
+    vae_type: "wan2.1"
+    spatial_compression: 8
+    temporal_compression: 4
+    tokens_per_frame_per_camera: 280
+    hidden_dim: 2048
+    num_layers: 28
+    num_heads: 16
+    mlp_ratio: 4.0
+    text_encoder: "Cosmos-Reason1"
+    instruction_cache_enabled: true
+    solver_schedule: "2v4a"
+
+  turbo:
+    backbone: "Cosmos-Predict2.5-2B-Turbo"
+    vae_type: "wan2.2"
+    spatial_compression: 16
+    temporal_compression: 4
+    tokens_per_frame_per_camera: 70
+    hidden_dim: 2048
+    num_layers: 28
+    num_heads: 16
+    mlp_ratio: 4.0
+    text_encoder: "Cosmos-Reason1"
+    instruction_cache_enabled: true
+    solver_schedule: "1v2a"
+
+  tiny:
+    backbone: "GR00T2-Tiny-Debug"
+    vae_type: "wan2.2"
+    spatial_compression: 16
+    temporal_compression: 4
+    tokens_per_frame_per_camera: 70
+    hidden_dim: 256
+    num_layers: 4
+    num_heads: 8
+    mlp_ratio: 4.0
+    text_encoder: "Cosmos-Reason1-Tiny"
+    instruction_cache_enabled: true
+    solver_schedule: "2v4a"
+
+embodiments:
+  yam:
+    tag: "YAM"
+    state_dim: 32
+    action_dim: 32
+    action_horizon: 48
+    control_hz: 30.0
+    num_cameras: 3
+    camera_names: ["top", "left_wrist", "right_wrist"]
+    scene_camera: "top"
+
+  dexter:
+    tag: "DEXTER"
+    state_dim: 62
+    action_dim: 62
+    action_horizon: 48
+    control_hz: 30.0
+    num_cameras: 3
+    camera_names: ["head", "left_wrist", "right_wrist"]
+    scene_camera: "head"
+
+  dexumi:
+    tag: "DEXUMI"
+    state_dim: 46
+    action_dim: 46
+    action_horizon: 40
+    control_hz: 22.5
+    num_cameras: 3
+    camera_names: ["head", "left_wrist", "right_wrist"]
+    scene_camera: "head"
+
+  g1:
+    tag: "G1"
+    state_dim: 64
+    action_dim: 64
+    action_horizon: 80
+    control_hz: 50.0
+    num_cameras: 3
+    camera_names: ["head", "left_wrist", "right_wrist"]
+    scene_camera: "head"
+
+  droid:
+    tag: "DROID"
+    state_dim: 8
+    action_dim: 8
+    action_horizon: 16
+    control_hz: 15.0
+    num_cameras: 3
+    camera_names: ["ext1", "ext2", "wrist"]
+    scene_camera: "ext1"
+
+data_and_preprocessing:
+  image_height: 224
+  image_width: 320
+  history_duration_sec: 0.8
+  history_fps: 5.0
+  history_frames: 5
+  future_frames: 16
+  max_packed_tokens: 32768
+  visual_guidance:
+    left_arm_rgb: [255, 0, 255]   # Magenta
+    right_arm_rgb: [0, 255, 255]  # Cyan
+    grasp_marker: "disc"
+    release_marker: "cross"
+    contact_force_threshold_n: 0.1
+  human1m_qc:
+    past_frames: 24
+    future_frames: 48
+    max_head_rot_speed_deg_s: 20.0
+    max_head_trans_speed_m_s: 0.2
+    max_hand_bone_mad_rel_error: 0.05
+    require_both_hands_in_fov: true
+    max_wrist_trans_speed_m_s: 1.0
+  flora:
+    window_sec: 10.0
+    stride_sec: 5.0
+    fps: 4.0
+    reward_modes: ["outcome", "dense", "rubric"]
+  ingestion:
+    high_watermark: 1000
+    low_watermark: 500
+
+pretraining:
+  stage1:
+    description: "Single-View Video Generation Pretraining (Human-1M + Ego4D + Panda-70M)"
+    lambda_video: 1.0
+    lambda_action: 0.0
+    lr: 1.0e-4
+    weight_decay: 0.01
+    grad_clip_norm: 1.0
+  stage2:
+    description: "Multi-View Video-Action Pretraining (Human + Robot Datasets)"
+    lambda_video: 1.0
+    lambda_action: 1.0
+    lr: 5.0e-5
+    weight_decay: 0.01
+    grad_clip_norm: 1.0
+  stage3:
+    description: "Robot-Upweighted Action Refinement + Noisy-Prefix RTC Annealing"
+    lambda_video: 1.0
+    lambda_action: 2.0
+    rtc_anneal_steps: 5000
+    rtc_noise_sigma: 0.1
+    rtc_prefix_delays: [4, 8]
+    lr: 2.0e-5
+
+post_training:
+  lora:
+    enabled: true
+    rank: 32
+    alpha: 32.0
+    dropout: 0.0
+    freeze_vae: true
+    freeze_text_encoder: true
+    freeze_state_action_mlps: true
+    merge_on_export: true
+  loss_proportional_sampling:
+    enabled: true
+    num_eval_windows_per_episode: 100
+    uniform_floor: 0.1
+
+x_adapt:
+  palm_box_retargeting:
+    hand_dof: 22
+    arm_dof: 7
+    pinch_threshold_m: 0.035
+    ik_damping: 0.05
+    max_ik_time_ms: 1.0
+  umi_to_yam:
+    virtual_fov_deg: [78.0, 63.0]
+    focal_length_px: 202.96
+    raw_resolution: [320, 240]
+    target_resolution: [320, 224]
+    downward_pitch_deg: 27.1
+    grasp_site_z_offset_m: 0.1347
+    umi_max_width_m: 0.08555
+    yam_max_width_m: 0.09600
+    cotrain_ratio_umi: 0.6
+    cotrain_ratio_yam: 0.4
+  dexumi:
+    force_ema_alpha: 0.3
+    force_deadband_n: 0.1
+    acp_tau_low_nm: 0.1
+    acp_tau_high_nm: 0.4
+    acp_s_min: 0.3
+    delta_q_clip_rad: 1.0
+    inpainting_feather_sigma_px_at_640: 6.0
+    temporal_majority_window: 5
+    wrist_pitch_offset_deg: 31.0
+  human_to_sim:
+    v2d_gravity_m_s2: 9.81
+    chord_kp_alpha: 20.0
+    perturbations:
+      action_burst_prob: 0.1
+      object_teleport_range_m: [0.01, 0.03]
+      joint_teleport_rad: 0.08
+
+rl_posttrain:
+  grpo_cps:
+    eta: 0.4
+    s_min: 0.02
+    s_max: 0.50
+    executed_horizon: 16
+    joint_passes: [0, 2]
+    clip_eps: 0.2
+    context_memory_h_subsequent: 2.0
+    context_memory_ema_alpha: 0.25
+    l2_weight_anchor_beta: 1.0e-4
+    stage_credit_lambda: 0.2
+  self_imitation:
+    lambda_video: 1.0
+    lambda_action: 1.0
+    success_threshold: 1.0
+  residual_sac:
+    gamma_res: 0.95
+    residual_bound: 0.15
+    online_batch_ratio: 0.5
+    demo_batch_ratio: 0.5
+    alpha_entropy: 0.05
+    lambda_zero_prior: 0.01
+    lambda_bc_anchor: 1.0
+  dreamdojo:
+    context_latent_frames: 2
+    future_latent_frames: 12
+    noise_levels: [0.0, 0.0245, 0.0480, 0.0925]
+    noise_probs: [0.2, 0.2, 0.4, 0.2]
+    yam_canvas_size: [480, 640]
+    droid_canvas_size: [192, 960]
+
+agentic_and_humanoid:
+  agentic:
+    step_end_timeout_sec: 45.0
+    vlm_check_interval_steps: 10
+    workspace_bounds_min: [-0.8, -0.8, 0.0]
+    workspace_bounds_max: [0.8, 0.8, 1.2]
+  humanoid_g1:
+    body_dof: 29
+    s2_planner_hz: 0.2
+    s1_wam_hz: 1.0
+    s0_sonic_hz: 50.0
+    pd_torque_hz: 1000.0
+    sonic_chunk_steps: 80
+    sonic_horizon_sec: 1.6
+  cma_es_real2sim:
+    population_size: 48
+    pull_test_frames: 30
+    grasp_hold_frames: 100
+
+deployment_and_eval:
+  serving:
+    precision: "bf16"
+    solver_schedules: ["4v4a", "2v4a", "1v2a"]
+    streaming_vae_prefetch: true
+    skip_video_decode_in_control: true
+  rtc:
+    control_hz: 25.0
+    supported_delays_steps: [4, 8]
+    noise_sigma_train: 0.1
+  phase_retiming:
+    phases:
+      free_space_transit: 2.5
+      pre_grasp_alignment: 1.0
+      contact_grasp: 1.0
+      transport: 2.0
+      precision_place: 1.0
+      release_retract: 2.5
+  gear_arena:
+    base_elo: 1500.0
+    elo_scale: 400.0
+    mm_convergence_tol: 1.0e-9
+    bootstrap_resamples: 500
+    confidence_level: 0.95

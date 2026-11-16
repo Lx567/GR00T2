@@ -1,0 +1,152 @@
+@startuml GR00T2_RL_System_Architecture
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundcorner 8
+skinparam shadowing false
+skinparam packageStyle rectangle
+allowmixing
+
+title NVIDIA GR00T 2 强化学习后训练套件 (groot2/rl) 全景架构与交互流程
+scale max 2600 width
+
+' ==================== 1. 模拟交互环境 ====================
+package "1. 神经仿真与物理环境 (dreamdojo_env.py)" as EnvPkg #FFF9C4 {
+    class DreamDojoEnv {
+        + reset() : obs
+        + step(action_chunk) : (obs, reward, done, info)
+    }
+    class MultiViewCanvasTiler {
+        + tile(views) : Canvas
+        + untile(canvas) : Views
+        .. 尺寸规范 ..
+        YAM: 2x2 @ 480x640
+        DROID: 1x3 @ 192x960
+    }
+    class ConditioningLatentNoiseAugmenter <<式 (20)>> {
+        + perturb_latents(C) : C_tilde
+        sigma in {0.0, 0.0245, 0.0480, 0.0925}
+    }
+    class DreamDojoLatentWorldModel <<式 (19)>> {
+        + rollout_chunk(C_r, A_r) : F_r
+        C_{r+1} = Tail_2([C_r, F_r])
+    }
+    class VideoMAERewardDetector {
+        + predict_success(video) : (p_succ, is_done)
+    }
+
+    DreamDojoEnv *-- MultiViewCanvasTiler
+    DreamDojoEnv *-- ConditioningLatentNoiseAugmenter
+    DreamDojoEnv *-- DreamDojoLatentWorldModel
+    DreamDojoEnv *-- VideoMAERewardDetector
+}
+
+' ==================== 2. 分布式缓冲与容灾 ====================
+package "2. 分布式缓冲与容灾机制 (online_infra.py)" as InfraPkg #ECEFF1 {
+    class SharedExperienceBuffer {
+        - _group_buckets : Dict[g, List[Trajectory]]
+        + push_trajectory(traj, priority)
+        + pull_ready_groups(min_group_size) : List[Group]
+        + sample_prioritized(batch_size) : List[Trajectory]
+    }
+    class StatefulRLRecoveryManager {
+        + save_checkpoint(path, model, optimizer, buffer, memory_table)
+        + load_checkpoint(path, model, optimizer, buffer, memory_table)
+    }
+}
+
+' ==================== 3. 主演进闭环: CPS-GRPO ====================
+package "3. 全参流匹配强化学习: CPS-GRPO (grpo_cps.py)" as GrpoPkg #E1BEE7 {
+    class CoefficientsPreservingSampler <<式 (10)-(11)>> {
+        + compute_flow_data_and_noise_estimates()
+        + sample_stochastic_step(a_k, v_k, sigma_k, sigma_{k+1})
+        -- 核心机制 --
+        执行段 H_e: 三角加权随机采样 + log pi_theta
+        未执行段 H_e:H: 确定性演化 (eta = 0)
+    }
+
+    class PersistentContextMemoryTable <<式 (12)-(14)>> {
+        - m_g : 持久化上下文记忆表
+        + compute_group_raw_advantages() : 式 (12) 留一法基线
+        + compute_batch_advantages() : 式 (13) 长度归一化 A_hat
+        + update_group_memory() : 式 (14) EMA更新 m_g <- 0.25*mu + 0.75*m_g
+    }
+
+    class GRPOCPSTrainer <<式 (15)>> {
+        + collect_episode(env) : GRPORolloutTrajectory
+        + update_from_trajectories(trajectories)
+        -- 核心损失机制 --
+        * 仅在 2v4a 联合步 K={0, 2} 评估截断代理目标
+        * 截断传递潜变量梯度 sg(a_t^(k)), sg(z_t^(k))
+        * AutoRL: L2 权重锚定 beta_anchor * ||theta - theta_pre||^2
+    }
+
+    GRPOCPSTrainer *-- CoefficientsPreservingSampler
+    GRPOCPSTrainer *-- PersistentContextMemoryTable
+}
+
+' ==================== 4. 提纯闭环: 自模仿学习 ====================
+package "4. GRPO 诱导自模仿微调 (self_imitation.py)" as SIPkg #C8E6C9 {
+    class SuccessTrajectoryFilter {
+        + compute_trajectory_smoothness_cost() : 三阶差分 Jerk
+        + filter_successful_trajectories() : 筛选 D_succ={R=1} 并按速度/平滑度排序
+        + extract_samples() : List[SelfImitationSample]
+    }
+    class SelfImitationTrainer <<式 (16)>> {
+        - sft_policy : 重置为原始 SFT 权重
+        + train_step(batch) : L_SI = lam_v * L_video + lam_a * L_action
+    }
+    SelfImitationTrainer ..> SuccessTrajectoryFilter
+}
+
+' ==================== 5. 真机轻量闭环: 残差 SAC ====================
+package "5. 在线残差 SAC 快速适应 (residual_rl.py)" as SacPkg #B2EBF2 {
+    class FrozenGR00T2FeatureAssembler {
+        + extract_features(obs) : z_j = [z_vis, q_j, a_base] (冻结主干, 无梯度)
+    }
+    class BoundedResidualAccumulator <<式 (17)>> {
+        + step_offset(delta_a_j) : o_{j+1} = clip(o_j + gamma * delta_a, -B, B)
+        + compose(x_base, offset) : x_cmd = x_base (+) o_{j+1}
+        -- 合成算子 --
+        支持关节欧氏相加 与 SE(3) 李代数矩阵指数映射合成
+    }
+    class SymmetricReplayMixBuffer {
+        + sample(batch_size) : 50% 在线回放 + 50% 离线演示
+    }
+    class OnlineResidualSACTrainer <<式 (18)>> {
+        - actor : ResidualGaussianActor
+        - critics : ClippedDoubleQCritic
+        + update_step() : SAC + 零残差先验 lam_0*||mu||^2 + 演示克隆惩罚 lam_bc
+    }
+
+    OnlineResidualSACTrainer *-- FrozenGR00T2FeatureAssembler
+    OnlineResidualSACTrainer *-- BoundedResidualAccumulator
+    OnlineResidualSACTrainer *-- SymmetricReplayMixBuffer
+}
+
+' ==================== 产出成果 ====================
+rectangle "【产物 A】终极高胜率全参 WAM 模型" as ProdA #C8E6C9
+rectangle "【产物 B】真机安全轻量残差外挂" as ProdB #B2EBF2
+
+' ==================== 布局对齐约束 (网格排版) ====================
+EnvPkg -[hidden]down-> GrpoPkg
+GrpoPkg -[hidden]down-> SIPkg
+GrpoPkg -[hidden]right-> InfraPkg
+EnvPkg -[hidden]right-> SacPkg
+
+' ==================== 相互作用与数据流 ====================
+DreamDojoEnv -down-> GRPOCPSTrainer : 1. 采集交互轨迹
+GRPOCPSTrainer -down-> SharedExperienceBuffer : 2. 推送至聚类共享池
+SharedExperienceBuffer -up-> GRPOCPSTrainer : 3. pull_ready_groups() 成批拉取同组轨迹
+StatefulRLRecoveryManager .left.> SharedExperienceBuffer : 容灾持久化
+StatefulRLRecoveryManager .left.> PersistentContextMemoryTable : 容灾持久化
+
+GRPOCPSTrainer -down-> SuccessTrajectoryFilter : 4. 汇聚高收益轨迹
+SuccessTrajectoryFilter -right-> SelfImitationTrainer : 5. 输出纯净成功集合 D_succ
+SelfImitationTrainer -down-> ProdA : 产出模型
+
+DreamDojoEnv -down-> OnlineResidualSACTrainer : 6. 环境交互转移
+OnlineResidualSACTrainer -up-> DreamDojoEnv : 7. 下发带 SE(3) 残差动作 x_cmd
+OnlineResidualSACTrainer -down-> ProdB : 产出策略
+
+@enduml

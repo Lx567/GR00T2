@@ -1,0 +1,129 @@
+@startuml GR00T2_Part1_Input_Layer
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam shadowing false
+skinparam ArrowColor #37474F
+skinparam ArrowThickness 1.5
+skinparam componentStyle rectangle
+
+title **GR00T 2 架构详解 (第一部分): 多模态输入层 (Inputs @ Every Control Step) 深度网络流程图**
+
+' ==================== 样式定义 ====================
+skinparam package {
+    BackgroundColor<<InPackage>> #F4FBF7
+    BorderColor<<InPackage>> #2E7D32
+    BackgroundColor<<Preproc>> #E8F5E9
+    BorderColor<<Preproc>> #43A047
+    BackgroundColor<<TensorPack>> #C8E6C9
+    BorderColor<<TensorPack>> #1B5E20
+}
+
+skinparam component {
+    BackgroundColor<<Hardware>> #E0F2F1
+    BorderColor<<Hardware>> #00695C
+    BackgroundColor<<Visual>> #E8F5E9
+    BorderColor<<Visual>> #2E7D32
+    BackgroundColor<<Steering>> #FFF9C4
+    BorderColor<<Steering>> #F57F17
+    BackgroundColor<<Text>> #E3F2FD
+    BorderColor<<Text>> #1565C0
+    BackgroundColor<<State>> #EDE7F6
+    BorderColor<<State>> #4527A0
+    BackgroundColor<<Noise>> #FBE9E7
+    BorderColor<<Noise>> #D84315
+    BackgroundColor<<Packer>> #C8E6C9
+    BorderColor<<Packer>> #2E7D32
+}
+
+' ==================== 1. 物理传感器与源输入 ====================
+package "1. 物理世界与人机交互源输入 (Physical & Interactive Sources)" <<InPackage>> {
+
+    package "A. 多视角车载相机流 (Camera Hardware)" {
+        component "**主视/头部相机 (Egocentric / Head View)**\n* 安装位置: 机器人头部/顶视三角架\n* 作用: 全局工作空间感知与场景上下文\n* 采样: 30 fps 原始流" as CamHead <<Hardware>>
+        component "**左腕部相机 (Left Wrist View)**\n* 安装位置: 左手腕内侧/上方\n* 作用: 近距离左夹爪/灵巧手接触几何\n* 采样: 30 fps 原始流" as CamLWrist <<Hardware>>
+        component "**右腕部相机 (Right Wrist View)**\n* 安装位置: 右手腕内侧/上方\n* 作用: 近距离右夹爪/灵巧手接触几何\n* 采样: 30 fps 原始流" as CamRWrist <<Hardware>>
+        component "**可选底部/腰部相机 (Bottom / Base View)**\n* 安装位置: 底盘前方或移动平台腰部\n* 作用: 移动操作地面避障与低矮物体拾取" as CamBottom <<Hardware>>
+    }
+
+    package "B. 交互系统与高层决策源 (Human & System 2)" {
+        component "**人机交互界面 / S2 推理智能体**\n* 自然语言交互终端 (Voice/Text Prompt)\n* Agentic S2 规划器 (GPT-6 Astra / DeepSeek R1)\n* 视觉引导 API (Visual Steering Generator)" as System2Source <<Text>>
+    }
+
+    package "C. 机器人本体编码器与总线 (Proprioceptive Hardware)" {
+        component "**关节编码器 / IMU / 总线数据**\n* 双臂电机绝对编码器 (EtherCAT / CAN-FD @ 1000Hz)\n* 灵巧手腱绳位置与力传感器 / 触觉阵列\n* 双足 IMU 陀螺仪与足底压力传感器" as ProprioHardware <<Hardware>>
+    }
+
+    package "D. 上一步执行上下文与随机源 (Prior Step & Noise Generator)" {
+        component "**实时分块控制器执行队列 (RTC Buffer)**\n* 上一推理周期提交但正在执行的前缀动作 a_committed\n* 对应底层控制延迟窗口 (160ms ~ 320ms)" as RTCBuffer <<Noise>>
+        component "**扩散过程伪随机数发生器 (PRNG)**\n* 高斯白噪声分布采样器: N(0, I)" as NoiseGen <<Noise>>
+    }
+}
+
+' ==================== 2. 输入预处理与规范化流水线 ====================
+package "2. 输入特征预处理与空间标准化 (Preprocessing & Standardization Pipeline)" <<Preproc>> {
+
+    package "视觉窗口截取与视觉引导合成 (Vision Pipeline)" {
+        component "**时间窗口切片与下采样 (Temporal Slicer)**\n* 截取过去时间范围: T_hist = 0.8 秒\n* 下采样频率: 5 fps (固定步长步进)\n* 观测帧序列: [t-4, t-3, t-2, t-1, t0] 共 5 帧历史观测\n* 空间缩放: 双线性插值至统一分辨率 224 × 320 RGB" as VideoSlicer <<Visual>>
+        
+        component "**视觉引导标记注入 (Visual Steering Overlay)**\n* 触发条件: 当 System 2 激活视觉打点时在 t0 帧主视图像绘制\n* **操作臂颜色映射**:\n  - 左机械臂: 品红色 (Magenta, RGB: 255, 0, 255)\n  - 右机械臂: 青色 (Cyan, RGB: 0, 255, 255)\n* **几何语义标记**:\n  - 实心圆点 (● Disk): 抓取目标几何点 (Grasp Target)\n  - 十字线 (+ Cross): 释放/放置目标几何点 (Place Target)" as VisualSteering <<Steering>>
+    }
+
+    package "语言文本清洗与标准化 (Language Pipeline)" {
+        component "**任务/子任务指令格式化 (Prompt Normalizer)**\n* 任务级指令: 'Flip GR00T 1 to 2', 'Assemble toy tractor'\n* 细粒度步骤: 'pick up the red bolt and place in socket'\n* 手臂特定指令: 'use left arm to grasp the red block'\n* UTF-8 编码与前缀提示词模版包装" as LangFormatter <<Text>>
+    }
+
+    package "本体感知数据重构与向量拼接 (Proprioception Pipeline)" {
+        component "**多本体状态打包器 (State Normalizer & Router)**\n* **YAM 双臂夹爪 (32-D)**:\n  - 双臂末端 6D 位姿 + 夹爪绝对宽度开度 [0, 1] (共 20 维)\n  - 双臂各 6 关节位置角度 (共 12 维)\n* **Dexter 灵巧手 (62-D)**:\n  - 基坐标系下双腕 6D 绝对位姿 + 臂关节角 (共 18 维)\n  - 左右手各 22-DoF Sharpa 关节角 (共 44 维)\n* **Unitree G1 人形**:\n  - 50 Hz 关节角度 + 全身动量 + IMU 姿态四元数\n* **DexUMI 触觉外骨骼**:\n  - 16-DoF 关节角 + 30 通道指尖力传感器数值" as StatePacker <<State>>
+    }
+
+    package "带噪前缀与随机潜变量准备 (Noise & RTC Conditioning Pipeline)" {
+        component "**带噪前缀实时注入 (Noisy-Prefix RTC Injector)**\n* **训练阶段**: 向已提交执行前缀 a_committed 注入 σ=0.1 高斯噪声\n  (迫使网络克服对旧轨迹的惯性依赖，学习即时纠偏)\n* **推理阶段**: 保持 a_committed 为干净值 (保证相邻块无缝拼接)\n* **RL 阶段**: 注入 CPS (Coefficients-Preserving Sampling) 探索扰动" as RTCInjector <<Noise>>
+
+        component "**未来初始噪声采样 (Latent Noise Initializer)**\n* 未来视频高斯潜变量: z_future^(0) ~ N(0, I)\n* 未来动作块高斯潜变量: a^(0) ~ N(0, I)" as LatentInit <<Noise>>
+    }
+}
+
+' ==================== 3. 标准化控制步多模态输入张量包 ====================
+package "3. 控制步多模态输入张量包 (Inputs @ Every Control Step Formatted Tensor Packet)" <<TensorPack>> {
+    component "**多视角历史视频张量 (Multi-view Video History Tensor)**\n* 形状: [B, N_cam, T_hist, C, H, W] = [B, 4, 5, 3, 224, 320]\n* 数据类型: uint8 / float32 (归一化至 [-1, 1])\n* 特点: 主视帧 t0 包含或不包含像素级引导标记" as OutTensorVideo <<Packer>>
+
+    component "**自然语言指令字符串 (Language Goal Prompt)**\n* 类型: String / Text String Sequence\n* 含义: 显式高层目标或单步操作指令" as OutTensorLang <<Packer>>
+
+    component "**本体状态特征向量 (Proprioceptive Vector)**\n* 形状: [B, D_state] (YAM: 32-D, Dexter: 62-D, G1: 动态)\n* 数据类型: float32 (按关节极限弧度/米归一化)" as OutTensorState <<Packer>>
+
+    component "**扩散初始潜变量与 RTC 条件 (Initial Latents & RTC Conditions)**\n* 视频扩散初始噪声: z_future^(0)\n* 动作扩散初始噪声: a^(0) ~ N(0, I)\n* RTC 动作前缀条件: a_prefix (已加噪或干净前缀)" as OutTensorNoise <<Packer>>
+}
+
+' ==================== 数据流连接 ====================
+CamHead --> VideoSlicer : 头部视角视频流
+CamLWrist --> VideoSlicer : 左腕视角视频流
+CamRWrist --> VideoSlicer : 右腕视角视频流
+CamBottom --> VideoSlicer : 底部视角视频流
+
+System2Source --> VisualSteering : 2D 引导坐标 (u, v, arm_id, mark_type)
+VideoSlicer --> VisualSteering : 主视相机 t0 关键帧
+VisualSteering --> OutTensorVideo : 合成并打包多视角历史视频张量
+
+System2Source --> LangFormatter : 目标任务文本指令
+LangFormatter --> OutTensorLang : 规范化自然语言指令
+
+ProprioHardware --> StatePacker : 关节角、位姿、触觉遥测数据
+StatePacker --> OutTensorState : 结构化本体状态向量
+
+RTCBuffer --> RTCInjector : 已提交底层前缀 a_committed
+NoiseGen --> RTCInjector : 高斯扰动 σ=0.1
+NoiseGen --> LatentInit : 高斯噪声采样
+RTCInjector --> OutTensorNoise : RTC 前缀条件
+LatentInit --> OutTensorNoise : 初始视频与动作高斯噪声张量
+
+' ==================== 退出到第二层 ====================
+interface "送入第二层: 特征编码与 Token 化层 (Encoders & Tokenization)" as ToPart2
+OutTensorVideo --> ToPart2
+OutTensorLang --> ToPart2
+OutTensorState --> ToPart2
+OutTensorNoise --> ToPart2
+
+@enduml
+

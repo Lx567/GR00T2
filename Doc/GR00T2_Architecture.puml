@@ -1,0 +1,94 @@
+@startuml GR00T2_Full_System_Architecture
+!theme plain
+skinparam backgroundColor #FEFEFE
+skinparam componentStyle rectangle
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam shadowing false
+
+title **NVIDIA GR00T 2 完整模型架构与全栈工程体系 (World-Action Model)**
+
+' ==================== 1. 输入层 (Inputs) ====================
+package "1. 多模态输入层 (Inputs @ Every Control Step)" as InputLayer #E8F5E9 {
+    component "**1. 多视角历史视频流 (Multi-view Video)**\n* 相机数量: 最多 4 路 (Head/Top + Left/Right Wrist + Bottom)\n* 时间窗口: 0.8s 历史帧 @ 5 fps (5 帧历史观测)\n* 分辨率: 224 × 320 RGB\n* [可选 Visual Steering]: 图像上直接绘制抓取圆点(●)与释放十字(+)标记" as InVideo #C8E6C9
+    component "**2. 自然语言指令 (Language Goal)**\n* 任务级或子任务级祈使指令 (如 'Flip GR00T 1 to 2')\n* [可选 Agentic Steering]: 指定操作手臂 ('use <arm> arm to...')" as InLang #C8E6C9
+    component "**3. 机器人本体状态 (Proprioceptive State)**\n* 关节角度 / 末端 6D 位姿 / 夹爪宽度 / 灵巧手 22-DoF 关节角\n* 示例: YAM (32-D), Dexter/Tianji+Sharpa (62-D)" as InState #C8E6C9
+    component "**4. 动作块噪声与前缀 (Action Latents & Prefix)**\n* 采样高斯噪声动作块 a^(0) ~ N(0, I)\n* [Noisy-Prefix RTC]: 已提交执行的前缀动作 (训练加噪 σ=0.1, 推理用干净前缀)\n* [RL 探索]: CPS (Coefficients-Preserving Sampling) 噪声注入" as InNoise #C8E6C9
+}
+
+' ==================== 2. 编码与 Token 化层 ====================
+package "2. 特征编码与 Token 化层 (Encoders & Tokenization)" as EncoderLayer #E3F2FD {
+    component "**冻结视频编码器 (Frozen Video VAE)**\n* **GR00T 2 标准版**: Wan 2.1 Video VAE\n  (时间压缩 4×, 空间压缩 8×8 → **280 tokens** / 潜帧·相机)\n* **GR00T 2 Turbo 轻量版**: Wan 2.2 Video VAE\n  (时间压缩 4×, 空间压缩 16×16 → **70 tokens** / 潜帧·相机, 网格缩小 4×)\n* **跨视角区分**: 叠加可学习的相机视角嵌入 (Learned View Embedding)" as VideoEncoder #BBDEFB
+    
+    component "**冻结语言编码器 (Frozen VLM Text Encoder)**\n* 模型: **Cosmos-Reason1** Vision-Language Model\n* 推理优化: 指令不变时跨步缓存复用文本特征" as LangEncoder #BBDEFB
+    
+    component "**本体专属多层感知机 (Embodiment-Specific MLPs)**\n* **State Encoder MLP**: 将不同机器人的本体状态映射至 Transformer 隐藏维度\n* **Action Encoder MLP**: 将带噪动作块映射至 Transformer 隐藏维度\n* 通过配方中的 Embodiment Tag 在读取时动态路由选择" as StateActionEncoder #BBDEFB
+}
+
+' ==================== 3. 核心骨干网 (Core Backbone) ====================
+package "3. GR00T 2 核心骨干: 2B 联合世界-动作扩散 Transformer (Cosmos-Predict2.5-2B DiT)" as CoreBackbone #FFF3E0 {
+    component "**单序列多模态融合 (Unified Sequence Processing)**\n[ 历史视频 Context Tokens + 未来待生成视频 Latent Tokens + 本体状态 Token + 动作块 Tokens ]" as TokenSeq #FFE0B2
+    
+    package "Transformer 内部注意力路由与交叉注意力机制" as AttentionBlock #FFE0B2 {
+        component "**时空跨相机视觉自注意力 (Video Self-Attention)**\n所有相机的历史帧与未来预测帧之间跨越时间与视角互相 Attend" as VidAttn
+        component "**动作-视觉全局注意力 (Action-to-Video Attention)**\n动作 Tokens Attend 到所有视觉 Tokens (**包含正在生成的未来视频帧**)\n=> *让动作生成直接跟随模型在脑海中想象的未来物理演化*" as ActAttn
+        component "**语言交叉注意力 (Language Cross-Attention)**\nTransformer 通过 Cross-Attention 读取 Cosmos-Reason1 文本特征" as CrossAttn
+    }
+    
+    component "**迭代流匹配去噪循环 (Flow Matching Denoising Loop)**\n* 训练目标: 联合优化未来视频潜变量与动作流匹配损失 (L_video + L_action)\n* 推理步数: 极少步去噪即可收敛 (如 2v4a: 2步视频+4步动作; Turbo 1v2a)\n* **K/V 缓存复用**: 交替执行 Joint Pass (k=0,2 更新视频+动作) 与 Cached Pass (k=1,3 仅更新动作并复用最新视频 K/V)" as DenoisingLoop #FFCC80
+}
+
+' ==================== 4. 解码与输出层 (Outputs) ====================
+package "4. 解码与输出层 (Outputs @ Every Control Step)" as OutputLayer #F3E5F5 {
+    component "**视频潜变量解码器 (Frozen Wan Video VAE Decoder)**\n* [注: 实际控制闭环中可跳过图像像素解码以降低延迟]" as VideoDecoder #E1BEE7
+    component "**1. 多视角未来预测视频 (Multi-view Future Video)**\n* 预测每路相机未来物理交互的画面演化帧\n* 用于世界模型闭环推演、可视化验证与动作物理引导" as OutVideo #E1BEE7
+    
+    component "**本体专属动作解码器 (Embodiment-Specific Action Decoder MLP)**\n* 按 Embodiment Tag 路由至对应机器人的权重行" as ActionDecoder #E1BEE7
+    component "**2. 未来动作块 (Predicted Future Action Chunk)**\n* **YAM 双臂夹爪 (32-D, H=48)**: 双臂末端位姿 + 夹爪归一化宽度(20-D) + 关节角(12-D)\n* **Dexter 灵巧手 (62-D, H=48)**: 双臂相对腕部位姿 + 2×22-DoF Sharpa 手部绝对关节角\n* **DexUMI / XHAND (H=40)**: 相对末端位姿 + 16-DoF 手部关节角 + **预测关节力矩 τ_t** (在线自适应刚度 K_eff 与虚拟目标 Δq_t)\n* **Unitree G1 人形 (H=80 @ 50Hz, 1.6s)**: **SONIC 全身运动潜变量 Tokens** + 夹爪宽度" as OutAction #E1BEE7
+}
+
+' ==================== 5. 下游执行与推理加速 ====================
+package "5. 实时执行、加速与分层控制栈 (Execution & Control Hierarchy)" as ExecLayer #FCE4EC {
+    component "**推理加速与平滑管线 (Real-Time Serving)**\n* TensorRT 引擎编译 + CUDA Graph 回放 + FP8 混合精度 + VAE 流式预取\n  (RTX 5090: G1 Turbo **38.4ms**, Dexter **152.8ms**; GB300: Dexter **48.5ms**; Jetson Thor: **124.0ms**)\n* **阶段条件化动作重定时 (Phase-Conditioned Retiming)**: 轻量级子任务预测器识别阶段(抓取/运输/拧螺丝)，按速度表 (1.5×~3×) 加速并跨块平滑 Jerk" as AccelPipeline #F8BBD0
+    
+    component "**人形全身控制三层栈 (Humanoid S2-S1-S0 Stack)**\n* **S2 (可选推理模型)**: 选择任务与目标标记\n* **S1 (GR00T 2 Turbo @ 1Hz, Jetson AGX Thor)**: 输出 1.6s (80步) SONIC 全身潜变量\n* **S0 (SONIC 控制器 @ 50Hz, Jetson Orin NX)**: 解码潜变量为全身关节目标并维持动态平衡\n* **底层 PD 控制器 (@ 1000Hz)**: 驱动电机执行" as HumanoidStack #F8BBD0
+}
+
+' ==================== 6. 外围训练、迁移与智能体生态 ====================
+package "6. 训练体系、跨本体迁移 (X-Adapt) 与 Agentic S2 闭环" as EcosystemLayer #F5F5F5 {
+    component "**海量多源数据引擎 (Data & Flora)**\n* **Human-1M**: 40.27万小时第一视角人类视频 + 3,000小时实验室对齐数据\n* **UMI-10K**: 10,184小时 (94.2万集) 手持夹爪数据\n* **Teleop**: 2.35万小时 (116万集) 多本体遥操作数据\n* **Flora 数据引擎**: TempSeg(动作切分) + Captioner(祈使指令) + Rewarder(奖励打分)" as DataEngine #E0E0E0
+    
+    component "**三阶段预训练 + RL 后训练**\n* **预训练**: Stage 1(单视角视频) → Stage 2(多视角视频-动作联合) → Stage 3(机器人数据加权)\n* **在线 RL (AutoRL 发现)**: CPS 探索 + 带持久上下文记忆的 **GRPO** + **GRPO自模仿 (Self-Imitation)** + **Residual RL (SAC)**\n* **神经仿真 RL**: 在 **DreamDojo** 世界模型中闭环生成轨迹 + VideoMAE 稀疏奖励检测器" as TrainingPipeline #E0E0E0
+    
+    component "**X-Adapt 零遥操跨本体技能迁移**\n1. **动作捕捉手套 (Manus+PICO)**: 118k/s 闭式几何 IK 重定向 + 1:1 机器人任务无关 Play Data 混训\n2. **Gripper UMI → YAM**: 0.6:0.4 Play Data 混训 + 鱼眼至针孔相机视角重渲染对齐 + 共享动作头\n3. **DexUMI 外骨骼**: 16-DoF 1:1 映射 + **WAM-Native Inpainting** (训练时绿色掩码色彩腐蚀) + ACP 柔顺力控\n4. **Human-to-Sim-to-Real**: 单条人类视频 → V2D 4D 重建 → CHORD 状态 RL 专家 → 1.5k 扰动仿真集微调" as XAdapt #E0E0E0
+    
+    component "**Agentic GR00T 2 (System 2 协同)**\n* **MCP 运行时**: 暴露 wam_act, stop_wam, 观测与 **Code-as-Policy (CaP)** 工具 (SAM3 + cuRobo)\n* **ASPIRE 技能发现与在线恢复**: S2 监控掉落/卡死，调用 CaP 修复状态后交还控制权 (杂乱装配成功率达 97%~98%)\n* **Visual Steering (WAM API)**: S2 (GPT-6 Astra) 在图像上打点引导 S1 执行" as AgenticSystem #E0E0E0
+}
+
+' ==================== 连接关系 ====================
+InVideo --> VideoEncoder
+InLang --> LangEncoder
+InState --> StateActionEncoder
+InNoise --> StateActionEncoder
+
+VideoEncoder --> TokenSeq : 视觉 Context & 未来 Noisy Tokens\n(+ View Embedding)
+StateActionEncoder --> TokenSeq : 状态 Token & 动作 Tokens
+TokenSeq --> VidAttn
+VidAttn --> ActAttn
+LangEncoder --> CrossAttn : 文本特征 K, V
+ActAttn --> CrossAttn
+CrossAttn --> DenoisingLoop
+
+DenoisingLoop --> VideoDecoder : 去噪后的未来视频 Latents
+VideoDecoder --> OutVideo
+DenoisingLoop --> ActionDecoder : 去噪后的动作 Tokens
+ActionDecoder --> OutAction
+
+OutAction --> AccelPipeline : 原始动作块
+AccelPipeline --> HumanoidStack : 实时平滑控制指令
+
+DataEngine ..> TrainingPipeline : LanceDS 高速供给 (12,000 windows/s)
+XAdapt ..> TrainingPipeline : 零遥操跨本体后训练数据
+TrainingPipeline ..> CoreBackbone : 权重更新 (1,024× GB300 GPUs)
+AgenticSystem ..> InputLayer : MCP 调度 / 视觉打点 / 语言Prompt更新
+@enduml

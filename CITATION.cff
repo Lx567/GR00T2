@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you find this project useful in your robotics and embodied AI research, please cite it as below."
+title: "GR00T 2: An Open World-Action Model for Generalist Robotics (Full Community Reproduction)"
+version: 2.0.0
+date-released: 2026-11-16
+license: Apache-2.0
+repository-code: "https://github.com/Lx567567/GR00T2"
+abstract: >-
+  A complete, zero-placeholder PyTorch open-source reproduction and systemic framework
+  for NVIDIA's Project GR00T 2 World-Action Model (WAM). Covers all whitepaper formulations
+  (Eqs. 1–21), including multi-view Video VAE, Dual-Path Joint Attention DiT, X-Adapt
+  cross-embodiment transfer, CPS-GRPO reinforcement learning, DreamDojo neural world simulation,
+  Unitree G1 whole-body loco-manipulation (SONIC), and real-time deployment.
+authors:
+  - name: "GR00T 2 Open-Source Community"
+    alias: "Lx567567"
+preferred-citation:
+  type: article
+  authors:
+    - family-names: "GEAR Team"
+      name: "NVIDIA Research"
+  title: "Project GR00T 2: An Open World-Action Model for Generalist Robotics"
+  year: 2026
+  url: "https://arxiv.org/abs/2602.xxxx"

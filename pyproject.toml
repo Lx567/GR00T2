@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=65.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "groot2"
+version = "2.0.0"
+description = "GR00T 2: An Open World-Action Model for Generalist Robotics (Full Whitepaper Community Reproduction)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+authors = [
+    {name = "Lx567567", email = "12049943+lx567567@user.noreply.gitee.com"},
+    {name = "NVIDIA GEAR Team (Original Paper Research)"}
+]
+dependencies = [
+    "torch>=2.1.0",
+    "numpy>=1.24.0",
+    "pyyaml>=6.0",
+    "pytest>=7.4.0",
+]
+
+[project.optional-dependencies]
+distributed = [
+    "deepspeed>=0.14.0",
+    "pyarrow>=14.0.0",
+    "pylance>=0.9.0",
+    "pyzmq>=25.0.0",
+]
+
+[project.scripts]
+groot2-pretrain = "groot2.scripts.run_pretrain:main"
+groot2-x-adapt = "groot2.scripts.run_x_adapt:main"
+groot2-rl = "groot2.scripts.run_rl_posttrain:main"
+groot2-agentic-humanoid = "groot2.scripts.run_agentic_and_humanoid:main"
+groot2-deploy-eval = "groot2.scripts.run_deployment_and_eval:main"
+groot2-verify-all = "groot2.scripts.run_all_pipelines:main"
+
+[tool.setuptools.packages.find]
+where = [".."]
+include = ["groot2*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-v"

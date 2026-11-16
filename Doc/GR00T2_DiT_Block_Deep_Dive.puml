@@ -1,0 +1,152 @@
+@startuml GR00T2_DiT_Block_Deep_Dive
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam shadowing false
+skinparam ArrowColor #37474F
+skinparam ArrowThickness 1.5
+skinparam componentStyle rectangle
+
+title **GR00T 2 单个 2B 扩散 Transformer 块 (DiT Block Layer) 极详细微观计算流图**
+
+' ==================== 样式定义 ====================
+skinparam package {
+    BackgroundColor<<Outer>> #FAFAFA
+    BorderColor<<Outer>> #455A64
+    BackgroundColor<<Sub1>> #E8F5E9
+    BorderColor<<Sub1>> #2E7D32
+    BackgroundColor<<Sub2>> #FFF3E0
+    BorderColor<<Sub2>> #E65100
+    BackgroundColor<<Sub3>> #EDE7F6
+    BorderColor<<Sub3>> #512DA8
+    BackgroundColor<<Modulation>> #FCE4EC
+    BorderColor<<Modulation>> #C2185B
+}
+
+skinparam component {
+    BackgroundColor<<InputNode>> #E0F7FA
+    BorderColor<<InputNode>> #00838F
+    BackgroundColor<<LN>> #C8E6C9
+    BorderColor<<LN>> #2E7D32
+    BackgroundColor<<Affine>> #A5D6A7
+    BorderColor<<Affine>> #1B5E20
+    BackgroundColor<<AttnCore>> #FFE0B2
+    BorderColor<<AttnCore>> #EF6C00
+    BackgroundColor<<Gate>> #FFCCBC
+    BorderColor<<Gate>> #D84315
+    BackgroundColor<<Res>> #CFD8DC
+    BorderColor<<Res>> #455A64
+    BackgroundColor<<CrossCore>> #D1C4E9
+    BorderColor<<CrossCore>> #4527A0
+    BackgroundColor<<FFNCore>> #FFF9C4
+    BorderColor<<FFNCore>> #F57F17
+    BackgroundColor<<ModParam>> #F8BBD0
+    BorderColor<<ModParam>> #AD1457
+}
+
+' ==================== 0. 外部输入与条件注入 ====================
+package "0. 外部输入与时间步条件生成 (Inputs & Condition Ingestion)" <<Outer>> {
+    component "**上一层主干序列输入 X^(l-1)**\n* 形状: [B, N_total, D], D = 2048\n* 包含: 视觉Tokens (N_v) + 状态Token (1) + 动作Tokens (N_a)" as InputX <<InputNode>>
+    
+    component "**时间语义向量 h_time**\n* 形状: [B, D], D = 2048\n* 来源: Sinusoidal PE(τ) 经过 2层 MLP 得到" as InputHTime <<InputNode>>
+    
+    component "**语言语义特征矩阵 H_text**\n* 形状: [B, L_text, D_text]\n* 来源: 冻结 Cosmos-Reason1 VLM 文本编码器缓存" as InputHText <<InputNode>>
+
+    component "**Block 专属线性投影头 (AdaLN Linear Projector)**\n* 权重矩阵: W_ada ∈ R^(D × 9D) = R^(2048 × 18432)\n* 一次性投影并切分生成 9 个调制向量:\n  [γ1, β1, α1 | γ2, β2, α2 | γ3, β3, α3]" as AdaLNProj <<Modulation>>
+}
+
+' ==================== 1. 子层一：自注意力阶段 (Self-Attention Phase) ====================
+package "1. 子层一：时空动作联合自注意力与调制 (Self-Attention Sub-Layer)" <<Sub1>> {
+
+    component "**基础层归一化 (Standard LayerNorm 1)**\n* 计算序列均值 μ 与方差 σ\n* X_norm = (X^(l-1) - μ) / √(σ² + ε)" as LN1 <<LN>>
+
+    component "**时间步仿射调制 (Affine Scale & Shift 1)**\n* 调制公式: X_mod1 = (1 + γ1) ⊙ X_norm + β1\n* 物理含义: 依据去噪阶段动态放大/抑制宏观或微观特征通道" as Affine1 <<Affine>>
+
+    package "双模态注意力路由拓扑 (Dual-Path Attention Routing)" {
+        
+        component "**时空跨相机视觉自注意力 (Spatiotemporal Video Self-Attention)**\n* **序列划分**: 提取视觉 Tokens X_v ∈ R^(N_v × D)\n* **投影**: Q_v = X_v·W_Q^v, K_v = X_v·W_K^v, V_v = X_v·W_V^v\n* **全连通交互**: 历史 4 相机观测帧 + 正在生成的未来预测帧\n* **无因果遮挡**: 跨时空双向交互，构建完整 3D 物理因果演化\n* **算子**: FlashAttention-3 加速计算\n* 输出: Y_v = Softmax(Q_v·K_v^T / √d)·V_v" as VideoAttn <<AttnCore>>
+
+        component "**动作-视觉全局交叉注意力 (Action-to-Video Attention) [核心灵魂]**\n* **序列划分**: 提取动作 Tokens X_a ∈ R^(N_a × D)\n* **Query**: Q_a = X_a·W_Q^a (动作发出空间意图查询)\n* **Key/Value**: K_all = [K_v, K_a], V_all = [V_v, V_a]\n* **物理约束**: 动作 Tokens 既互相交互保持时序平滑，\n  **更全力 Attend 到正在生成的未来视频帧 (Imagined Future)！**\n* 输出: Y_a = Softmax(Q_a·K_all^T / √d)·V_all" as ActionAttn <<AttnCore>>
+    }
+
+    component "**注意力输出投影与重组 (Output Projection & Concat)**\n* 将更新后的 [Y_v, Y_state, Y_a] 沿序列拼合\n* Attn_Out = Concat(Y_v, Y_state, Y_a) · W_O" as AttnOutProj <<AttnCore>>
+
+    component "**输出门控缩放 (Gate 1)**\n* 门控公式: Gated_Attn = α1 ⊙ Attn_Out\n* **Zero 初始化**: 训练初期 α1=0，相当于恒等映射，防止深层梯度爆炸" as Gate1 <<Gate>>
+
+    component "**残差相加 1 (Residual Add 1)**\n* X^(l-1/3) = X^(l-1) + Gated_Attn" as ResAdd1 <<Res>>
+}
+
+' ==================== 2. 子层二：语言交叉注意力阶段 (Cross-Attention Phase) ====================
+package "2. 子层二：语言语义对齐与交叉注意力 (Language Cross-Attention Sub-Layer)" <<Sub2>> {
+
+    component "**基础层归一化 (Standard LayerNorm 2)**\n* X_norm2 = LayerNorm(X^(l-1/3))" as LN2 <<LN>>
+
+    component "**时间步仿射调制 (Affine Scale & Shift 2)**\n* X_mod2 = (1 + γ2) ⊙ X_norm2 + β2" as Affine2 <<Affine>>
+
+    component "**语言交叉注意力计算 (Language Cross-Attention Core)**\n* **Query**: Q_cross = X_mod2 · W_Q^cross (来自机器人时空动作特征)\n* **Key/Value**: K_text = H_text·W_K^text, V_text = H_text·W_V^text\n* **算子**: Cross_Attn = Softmax(Q_cross · K_text^T / √d) · V_text · W_O^cross\n* **物理意义**: 将自然语言指令 (如 'Flip GR00T 1 to 2') 稠密对齐到空间和动作" as CrossAttnCore <<CrossCore>>
+
+    component "**输出门控缩放 (Gate 2)**\n* Gated_Cross = α2 ⊙ Cross_Attn\n* **Zero 初始化**: 初始 α2=0，使模型平稳逐步接纳语言引导" as Gate2 <<Gate>>
+
+    component "**残差相加 2 (Residual Add 2)**\n* X^(l-2/3) = X^(l-1/3) + Gated_Cross" as ResAdd2 <<Res>>
+}
+
+' ==================== 3. 子层三：前馈网络阶段 (Feed-Forward / SwiGLU Phase) ====================
+package "3. 子层三：非线性特征提炼前馈网络 (Feed-Forward Sub-Layer)" <<Sub3>> {
+
+    component "**基础层归一化 (Standard LayerNorm 3)**\n* X_norm3 = LayerNorm(X^(l-2/3))" as LN3 <<LN>>
+
+    component "**时间步仿射调制 (Affine Scale & Shift 3)**\n* X_mod3 = (1 + γ3) ⊙ X_norm3 + β3" as Affine3 <<Affine>>
+
+    component "**门控前馈网络 (SwiGLU FFN Core)**\n* **维度扩展**: D (2048) → 4D (8192) 甚至更宽\n* **门控计算**: FFN_Out = ( Swish(X_mod3 · W_gate) ⊙ (X_mod3 · W_up) ) · W_down\n* **物理意义**: 跨通道深度特征融合、动作动力学与视觉规律的非线性抽取" as FFNCore <<FFNCore>>
+
+    component "**输出门控缩放 (Gate 3)**\n* Gated_FFN = α3 ⊙ FFN_Out\n* **Zero 初始化**: 初始 α3=0，保证极深层 DiT 初始稳定" as Gate3 <<Gate>>
+
+    component "**残差相加 3 (Residual Add 3)**\n* X^(l) = X^(l-2/3) + Gated_FFN" as ResAdd3 <<Res>>
+}
+
+' ==================== 数据流连接 ====================
+InputHTime --> AdaLNProj : 投影时间步嵌入向量
+
+' 调制参数连线
+AdaLNProj ..> Affine1 : 提供 [γ1, β1]
+AdaLNProj ..> Gate1   : 提供 [α1]
+AdaLNProj ..> Affine2 : 提供 [γ2, β2]
+AdaLNProj ..> Gate2   : 提供 [α2]
+AdaLNProj ..> Affine3 : 提供 [γ3, β3]
+AdaLNProj ..> Gate3   : 提供 [α3]
+
+' 子层一数据流
+InputX --> LN1
+LN1 --> Affine1
+Affine1 --> VideoAttn : 拆分输入视觉 Tokens X_v
+Affine1 --> ActionAttn : 拆分输入动作 Tokens X_a
+VideoAttn --> ActionAttn : 传递视觉 Keys/Values (K_v, V_v) 供动作交叉 Attend
+VideoAttn --> AttnOutProj : 视觉更新特征 Y_v
+ActionAttn --> AttnOutProj : 动作更新特征 Y_a
+AttnOutProj --> Gate1
+Gate1 --> ResAdd1 : 经过 α1 门控加权
+InputX --> ResAdd1 : 跨层残差相加分支
+
+' 子层二数据流
+ResAdd1 --> LN2
+LN2 --> Affine2
+Affine2 --> CrossAttnCore : Query 输入
+InputHText --> CrossAttnCore : Key, Value 输入 (语言特征)
+CrossAttnCore --> Gate2
+Gate2 --> ResAdd2 : 经过 α2 门控加权
+ResAdd1 --> ResAdd2 : 跨层残差相加分支
+
+' 子层三数据流
+ResAdd2 --> LN3
+LN3 --> Affine3
+Affine3 --> FFNCore
+FFNCore --> Gate3
+Gate3 --> ResAdd3 : 经过 α3 门控加权
+ResAdd2 --> ResAdd3 : 跨层残差相加分支
+
+' 最终输出
+interface "输出至下一 Block (Layer l+1) 或最终输出头\nX^(l) ∈ R^(B × N_total × D)" as OutputX
+ResAdd3 --> OutputX
+
+@enduml

@@ -1,0 +1,123 @@
+@startuml GR00T2_Part4_Decoding_Output_Layer
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam shadowing false
+skinparam ArrowColor #6A1B9A
+skinparam ArrowThickness 1.5
+skinparam componentStyle rectangle
+
+title **GR00T 2 架构详解 (第四部分): 解码与输出层 (Outputs @ Every Control Step) 深度网络流程图**
+
+' ==================== 样式定义 ====================
+skinparam package {
+    BackgroundColor<<InPackage>> #F3E5F5
+    BorderColor<<InPackage>> #8E24AA
+    BackgroundColor<<VideoBranch>> #EDE7F6
+    BorderColor<<VideoBranch>> #5E35B1
+    BackgroundColor<<ActionBranch>> #E1BEE7
+    BorderColor<<ActionBranch>> #6A1B9A
+    BackgroundColor<<OutEmbodiment>> #FCE4EC
+    BorderColor<<OutEmbodiment>> #C2185B
+    BackgroundColor<<Downstream>> #E0F2F1
+    BorderColor<<Downstream>> #00897B
+}
+
+skinparam component {
+    BackgroundColor<<InputNode>> #D1C4E9
+    BorderColor<<InputNode>> #512DA8
+    BackgroundColor<<VAEDec>> #B39DDB
+    BorderColor<<VAEDec>> #4527A0
+    BackgroundColor<<ActionDec>> #CE93D8
+    BorderColor<<ActionDec>> #7B1FA2
+    BackgroundColor<<EmbodimentNode>> #F8BBD0
+    BorderColor<<EmbodimentNode>> #AD1457
+    BackgroundColor<<RTCNode>> #80CBC4
+    BorderColor<<RTCNode>> #00695C
+    BackgroundColor<<ControlNode>> #B2DFDB
+    BorderColor<<ControlNode>> #004D40
+    BackgroundColor<<BypassNode>> #FFE082
+    BorderColor<<BypassNode>> #FF8F00
+}
+
+' ==================== 1. 来自第三层核心骨干的输入 ====================
+package "1. 来自 DiT 骨干网的完全去噪潜变量 (Inputs from Part 3 DiT Backbone)" <<InPackage>> {
+    component "**去噪未来视频潜变量 (Denoised Future Video Latents)**\n* 变量: z_future^*\n* 包含未来时间窗口内所有视角的时空特征潜空间网格" as InLatentVideo <<InputNode>>
+
+    component "**去噪未来动作 Token 序列 (Denoised Action Tokens)**\n* 变量: E_action^* ∈ R^(H × D)\n* 序列长度为动作预测范围 H，特征维度为 Transformer 宽度 D" as InTokenAction <<InputNode>>
+
+    component "**本体标识元标签 (Embodiment Tag)**\n* 动态路由指示: 'yam' | 'dexter' | 'dexumi' | 'g1'" as InTagDec <<InputNode>>
+}
+
+' ==================== 2. 视频与动作双分支解码 ====================
+package "2. 模态专用解码管道 (Modality-Specific Decoding Pipelines)" {
+
+    package "A. 未来视频潜空间解码管道 (Video Branch)" <<VideoBranch>> {
+        component "**视频潜变量解码器 (Frozen Wan Video VAE Decoder)**\n* 架构: 3D 转置卷积反下采样网络\n* 空间上采样: 8× (Wan 2.1) 或 16× (Wan 2.2 Turbo)\n* 时间反折叠: 还原时间步连续帧序列\n* 重构输出: 多视角未来连续视频帧 (224 × 320 RGB)" as VaeDecoder <<VAEDec>>
+
+        component "**工业级闭环关键优化: 像素解码跳过 (Real-Time Control Bypass)**\n* **核心逻辑**: 在真机高频闭环执行中，未来视频潜变量已在 DiT 内部\n  通过动作-视频注意力完成了对动作生成的物理引导约束。\n* **极速策略**: **直接跳过 VAE Decoder 像素反卷积计算！**\n* **收益**: 消除 40%+ 的推理延迟，保障毫秒级控制响应；\n  仅在离线诊断、数字孪生推演或 S2 智能体审核时异步调用。" as VaeBypass <<BypassNode>>
+
+        component "**多视角未来预测视频 (Multi-view Future Video)**\n* 真实还原物体位移、双手接触变形、装配对准因果演化\n* 供世界模型自省与人机协作大屏可视化展示" as OutVideoFrames <<VideoBranch>>
+    }
+
+    package "B. 本体专属动作映射管道 (Action Branch)" <<ActionBranch>> {
+        component "**动态本体路由开关 (Embodiment Output Router)**\n根据 Embodiment Tag 切换动作解码器的底层线性投影头权重" as ActionRouter <<ActionDec>>
+
+        component "**本体专属动作解码器 (Embodiment-Specific Action Decoder MLP)**\n* 3层前馈感知机: Linear(D, D_mid) → GELU → Linear(D_mid, D_action)\n* 作用: 将统一 Transformer 空间投影至具体机器人的连续动作物理空间\n* 输出维度: 形状映射为 [B, H, D_action]" as ActionDecMLP <<ActionDec>>
+    }
+}
+
+' ==================== 3. 四大典型机器人本体动作输出规格 ====================
+package "3. 多本体动作空间规格与输出表征 (Embodiment Action Spaces)" <<OutEmbodiment>> {
+
+    component "**YAM 双臂平行夹爪动作块 (YAM Dual-Arm Action Chunk)**\n* **预测范围**: H = 48 步 (@ 30 Hz, 覆盖未来 1.6 秒轨迹)\n* **动作维度**: **32 维连续控制量**\n  - 双臂末端 6D 空间位姿 (x, y, z, roll, pitch, yaw) 增量/绝对值\n  - 左右夹爪绝对开合度宽度 [0, 1] (共 20 维末端量)\n  - 双臂各 6 个自由度的电机转角关节位置 (共 12 维关节量)\n* **执行策略**: 每次执行前 30 步并滑动刷新" as OutYAM <<EmbodimentNode>>
+
+    component "**Dexter 22-DoF 灵巧手动作块 (Dexter Dual-Arm Action Chunk)**\n* **预测范围**: H = 48 步 (@ 30 Hz, 覆盖未来 1.6 秒轨迹)\n* **动作维度**: **62 维连续控制量**\n  - 基坐标系下双腕 6D 相对位姿变化量 (12 维)\n  - 左右手各 22 个 Sharpa 灵巧手关节绝对角度 (44 维)\n  - 臂关节辅助目标指令 (6 维)" as OutDexter <<EmbodimentNode>>
+
+    component "**DexUMI / XHAND 柔顺力控动作块 (Compliant Tactile Chunk)**\n* **预测范围**: H = 40 步\n* **动作维度**: 相对末端位姿 + 16-DoF 关节角 + **预测指尖关节力矩 τ_t**\n* **自适应柔顺力控 (Adaptive Compliance Policy, ACP)**:\n  - 在线动态估计接触有效刚度 K_eff\n  - 实时解算柔顺虚拟目标: Δq_t = K_eff^(-1) · τ_t\n  - 效果: 在切香蕉、开瓶盖、插销钉等刚性接触中展现天然人手阻抗缓冲" as OutDexUMI <<EmbodimentNode>>
+
+    component "**Unitree G1 双足人形移动操作块 (Humanoid Whole-Body Chunk)**\n* **规划频率**: **1 Hz 重规划** (每秒触发一次 GR00T 2 Turbo 前向)\n* **预测范围**: **H = 80 步 (@ 50 Hz, 覆盖未来 1.6 秒全身协同)**\n* **动作内容**: **SONIC 全身运动潜变量 Tokens (Whole-Body Motion Latents)** + 夹爪宽度\n* **解耦优势**: 大脑负责高层时空轨迹，全身平衡交给下层控制器" as OutG1 <<EmbodimentNode>>
+}
+
+' ==================== 4. 下游实时平滑与分层执行系统 ====================
+package "4. 实时执行、动作平滑与分层控制栈 (Real-Time Execution & Downstream Serving)" <<Downstream>> {
+
+    component "**Noisy-Prefix 实时分块平滑缓冲 (Noisy-Prefix RTC Buffer)**\n* **延迟对齐**: 结合当前计算延迟 (160ms/320ms)，将新旧动作块重叠区域平滑过渡\n* **冲激消除**: 跨块跃度 (p95 Commanded Jerk) 降低 **87.2%**，峰值跃度降低 **69.2%**" as RTCBufferBox <<RTCNode>>
+
+    component "**阶段条件化动作重定时加速器 (Phase-Conditioned Retiming)**\n* **子任务识别**: 毫秒级轻量分类器预测当前阶段 (接近 Reach / 抓取 Grasp / 搬运 Transport / 装配)\n* **自适应变频倍速**: 非关键大位移搬运阶段加速 **1.5× ~ 3.0×**；精密接触阶段维持保真微调\n* **收益**: 复杂长程灵巧任务总完成时间缩短 **15% ~ 26%**" as RetimingBox <<RTCNode>>
+
+    package "分层控制执行流水线 (Controller Hierarchy)" {
+        component "**System 0 (SONIC 全身运动控制器 @ 50 Hz, Jetson Orin NX)**\n* 接收 SONIC 潜变量，解算全身 23+ 关节力矩与足底反作用力 (GRF)\n* 维持双足重力平衡、行走步态与躯干姿态稳定" as SONICCtrl <<ControlNode>>
+
+        component "**底层电机执行总线 (Motor PD Actuators @ 1000 Hz)**\n* 高频无刷电机闭环追踪关节位置与力矩指令" as MotorBus <<ControlNode>>
+    }
+}
+
+' ==================== 数据流连接 ====================
+InLatentVideo --> VaeBypass : 判断是否需要像素渲染
+VaeBypass --> VaeDecoder : [仅在需要可视化/诊断时触发]
+VaeBypass ..> OutVideoFrames : [控制闭环跳过解码以压低延迟]
+VaeDecoder --> OutVideoFrames : 输出反卷积 RGB 像素帧
+
+InTokenAction --> ActionRouter
+InTagDec --> ActionRouter : 动态分发本体标签
+
+ActionRouter --> ActionDecMLP : 载入对应本体投影参数
+ActionDecMLP --> OutYAM : [Tag = 'yam']
+ActionDecMLP --> OutDexter : [Tag = 'dexter']
+ActionDecMLP --> OutDexUMI : [Tag = 'dexumi']
+ActionDecMLP --> OutG1 : [Tag = 'g1']
+
+OutYAM --> RTCBufferBox : 原始预测动作块
+OutDexter --> RTCBufferBox
+OutDexUMI --> RTCBufferBox
+OutG1 --> RTCBufferBox
+
+RTCBufferBox --> RetimingBox : 消除跨块 Jerk 后的动作序列
+RetimingBox --> SONICCtrl : 人形机器人发送 SONIC Tokens
+RetimingBox --> MotorBus : 机械臂直接发送平滑关节轨迹
+SONICCtrl --> MotorBus : 50 Hz 全身关节目标发送至 1000 Hz 电机总线
+
+@enduml
+
