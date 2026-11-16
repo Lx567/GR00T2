@@ -186,7 +186,7 @@ Clone the repository and install the dependencies:
 克隆本仓库并完成环境依赖安装：
 
 ```bash
-git clone https://github.com/<your-username>/GR00T2.git
+git clone https://github.com/Lx567/GR00T2.git
 cd GR00T2
 
 # Install dependencies / 安装核心依赖

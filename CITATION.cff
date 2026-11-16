@@ -4,7 +4,7 @@ title: "GR00T 2: An Open World-Action Model for Generalist Robotics (Full Commun
 version: 2.0.0
 date-released: 2026-11-16
 license: Apache-2.0
-repository-code: "https://github.com/Lx567567/GR00T2"
+repository-code: "https://github.com/Lx567/GR00T2"
 abstract: >-
   A complete, zero-placeholder PyTorch open-source reproduction and systemic framework
   for NVIDIA's Project GR00T 2 World-Action Model (WAM). Covers all whitepaper formulations
@@ -13,7 +13,7 @@ abstract: >-
   Unitree G1 whole-body loco-manipulation (SONIC), and real-time deployment.
 authors:
   - name: "GR00T 2 Open-Source Community"
-    alias: "Lx567567"
+    alias: "Lx567"
 preferred-citation:
   type: article
   authors:
