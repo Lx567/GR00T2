@@ -12,7 +12,7 @@
 
 **A complete, zero-placeholder PyTorch community reproduction and systemic engineering implementation of NVIDIA's Project GR00T 2 technical whitepaper.**
 
-[English Documentation](#english-overview) | [中文说明文档](#chinese-overview) | [人机协作开发说明](#project-background--human-ai-collaboration) | [架构图与数学映射 (式 1–21)](#2-mathematical-mapping-to-whitepaper-equations--论文数学公式与代码映射表)
+[English Documentation](#english-overview) | [中文说明文档](#chinese-overview) | [人机协作开发说明](#project-background--human-ai-collaboration) | [数学公式映射表 (式 1–21)](#2-mathematical-mapping-to-whitepaper-equations--论文数学公式与代码映射表)
 
 </div>
 
@@ -53,16 +53,6 @@
   year={2026}
 }
 ```
-
----
-
-## 🗺️ 系统全景架构图 / System Architecture
-
-下图为本项目根据白皮书实现的强化学习后训练（CPS-GRPO、DreamDojo 神经模拟器、自模仿微调与在线残差 SAC）全景架构流程图：
-
-![GR00T 2 RL Architecture](Doc/GR00T2_RL_System_Architecture.png)
-
-*（更多 PlantUML 架构图源码请参见 [Doc/](Doc/) 目录）*
 
 ---
 
