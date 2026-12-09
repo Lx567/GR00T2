@@ -1,0 +1,126 @@
+@startuml GR00T2_XAdapt_Architecture
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam shadowing false
+skinparam packageStyle rectangle
+allowmixing
+
+title NVIDIA GR00T 2 X-Adapt 跨本体零遥操迁移架构 (groot2/x_adapt)
+scale max 2600 width
+
+' ==================== 路径 1: Human MoCap -> Tianji + Sharpa ====================
+package "1. 人类动捕重定向至 Tianji + Sharpa (retargeting.py, App. B.1)" as RetargetPkg #E8F5E9 {
+    class GravityAlignedBaseFrame {
+        + transform_to_robot_base(head_pose)
+    }
+    class TrackerToWristCalibrator {
+        + kabsch_umeyama(src, dst) : Kabsch 指尖标定
+    }
+    class PalmBoxCoordinateFrame {
+        + build_from_index_tip(hand_kp) : 食指指尖锚定手掌框
+    }
+    class Sharpa22DoFRetargeter {
+        + solve_hand(human_kp) : 4-DoF atan2(rel[1], rel[2]) + 6-DoF 四象限拇指 IK
+        .. FK-IK 往返精度 < 1e-16 m (零象限截断误差) ..
+    }
+    class Arm7DoFIKSolver {
+        + solve(target_pose) : Tianji 7-DoF (809mm) SVD 阻尼最小二乘 IK (< 1e-6)
+    }
+    class BimanualPalmBoxRetargetingPipeline {
+        + retarget_sequence() : pack_dexter_62d_state / action (2×9D 腕 + 2×22D 手)
+        + sample_1to1_cotraining_batch() : 随机混洗 1:1 人机混训
+    }
+
+    GravityAlignedBaseFrame --> TrackerToWristCalibrator
+    TrackerToWristCalibrator --> PalmBoxCoordinateFrame
+    PalmBoxCoordinateFrame --> Sharpa22DoFRetargeter
+    Sharpa22DoFRetargeter --> Arm7DoFIKSolver
+    Arm7DoFIKSolver --> BimanualPalmBoxRetargetingPipeline
+}
+
+' ==================== 路径 2: Gripper UMI -> YAM ====================
+package "2. Gripper UMI 迁移至 YAM 双臂 (umi_transfer.py, App. B.2 & E.3)" as UMIPkg #E3F2FD {
+    class FisheyeToPinholeWarper {
+        - config : FisheyeToPinholeConfig (Kannala-Brandt, 202.96px @ 320×240)
+        + warp(fisheye_img) : R_x(-27.1°) 精确向下俯仰重渲染 (射线误差 0.0)
+    }
+    class GraspSiteAligner {
+        + align_umi_to_yam(umi_pose, width) : 沿局部 +Z 偏移 +0.1347 m; 85.55mm→[0,1]
+        .. 映射至规范 YAM 32-D 前 20 维 [0..19], 夹爪索引 (9, 19) ..
+    }
+    class UMIToYAMCoTrainingMixer {
+        + mix_batches(umi_batch, yam_batch) : 随机采样 0.6 : 0.4 UMI:YAM 混训 + 掩码流匹配损失
+    }
+
+    FisheyeToPinholeWarper --> GraspSiteAligner
+    GraspSiteAligner --> UMIToYAMCoTrainingMixer
+}
+
+' ==================== 路径 3: DexUMI -> XHAND1 / Dexter ====================
+package "3. DexUMI 外骨骼与 WAM 原生补全 (dexumi.py, App. B.3-B.4 & E.6)" as DexUMIPkg #FFF3E0 {
+    class PolynomialJointCoupling {
+        + coupling_matrix(q) : B(q) (官方 GEAR XHAND1 立方 PIP→DIP 耦合系数)
+    }
+    class XHAND1Kinematics {
+        + forward_kinematics_finger(q)
+        + compute_fingertip_jacobians(q) : 精确链式解析雅可比 (相对有限差分误差 1.89e-10)
+    }
+    class FingertipForceTorqueProjector <<式 (1)>> {
+        + project(f_tactile, q) : EMA (α=0.3, 0.1N 死区) → τ_t = B(q)^T Σ J_i^T f_i
+    }
+    class AdaptiveCompliancePolicy <<式 (2)-(3)>> {
+        + compute_s_acp(tau_t) : 逐关节 K_eff = s_acp·k_p (1.0→0.3 over 0.1~0.4 Nm)
+        + compute_virtual_target(q_t, tau_t) : a_t = q_t + clip(K_eff^-1 τ_t, ±1.0 rad)
+    }
+    class WAMNativeGreenScreenInpainter <<式 (9)>> {
+        + extract_exoskeleton_mask(video) : HSV + 形态学 + ±2 帧投票
+        + apply_corruption(video, mask) : 6px 羽化 + 样本级单次采样色相/亮度腐蚀
+    }
+    class DexUMIToDexterTransfer {
+        + warp_wrist_view(img) : 3D 平面诱导单应性 H = K_s(R + t n^T / d_pinch)K_x^-1 (31° + 平移)
+    }
+
+    PolynomialJointCoupling --* XHAND1Kinematics
+    XHAND1Kinematics --> FingertipForceTorqueProjector
+    FingertipForceTorqueProjector --> AdaptiveCompliancePolicy
+    WAMNativeGreenScreenInpainter ..> DexUMIToDexterTransfer
+}
+
+' ==================== 路径 4: Human -> Sim -> Real ====================
+package "4. 单视频到仿真再到真机 (human_to_sim.py, App. B.5)" as H2SPkg #FCE4EC {
+    class V2DContactWrenchReconstructor {
+        + reconstruct(hand_kp, obj_pose) : V2DReconstructionResult
+        -- 凸优化 SLSQP + SOC 投影 --
+        单边法向 f_n >= 0 | 库仑摩擦锥 ||f_t|| <= μ·f_n
+        同步 6D 力+力矩平衡 (force_res ~ 1.4e-8 N, torque_res ~ 6.1e-10 Nm)
+    }
+    class MuJoCoHumanToSimEnv {
+        + step(action) : MuJoCo 3.7 铰接手掌+5指刚体接触与真实重力渲染
+    }
+    class CHORDRewardFunction {
+        + compute_reward() : 5 项接触力旋量引导奖励
+    }
+    class SAPGTrainer {
+        + collect_and_update() : 精确 Normal 对数概率 + 按 worker 边界重置 GAE + 全员梯度裁剪
+    }
+    class PerturbationAugmentedSFTHarvester {
+        + harvest(episodes) : 动作脉冲 / 物体瞬移 / 关节瞬移 + 领域随机化渲染 (1.5k 仿真集)
+    }
+
+    V2DContactWrenchReconstructor --> MuJoCoHumanToSimEnv
+    MuJoCoHumanToSimEnv --> CHORDRewardFunction
+    CHORDRewardFunction --> SAPGTrainer
+    SAPGTrainer --> PerturbationAugmentedSFTHarvester
+}
+
+' ==================== 汇聚目标 ====================
+rectangle "**GR00T2WorldActionModel**\n跨本体联合后训练 / SFT 微调 (`62-D Dexter` | `32-D YAM` | `50-D DexUMI`)" as TargetWAM #D1C4E9
+
+RetargetPkg -down-> TargetWAM : 62-D Dexter + 1:1 混训
+UMIPkg -down-> TargetWAM : 32-D YAM [0..19] + 0.6:0.4 混训
+DexUMIPkg -down-> TargetWAM : 50-D 柔顺轨迹 + 羽化绿幕视频
+H2SPkg -down-> TargetWAM : 1.5k 扰动恢复仿真集 (仅更新 DiT)
+
+@enduml

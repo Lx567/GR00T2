@@ -1,11 +1,19 @@
 # ==============================================================================
 # GR00T 2: World-Action Model for Generalist Robotics — Master Configuration
+# Aligned 1-to-1 with groot2/configs/model_config.py & Cosmos-Predict2.5-2B
 # ==============================================================================
 
 model_presets:
   2B:
     backbone: "Cosmos-Predict2.5-2B"
+    variant: "standard"
+    scale: "2B"
     vae_type: "wan2.1"
+    vae_latent_channels: 16
+    vae_base_channels: 96
+    vae_dec_channels: 96
+    vae_dim_mult: [1, 2, 4, 4]
+    vae_num_res_blocks: 2
     spatial_compression: 8
     temporal_compression: 4
     tokens_per_frame_per_camera: 280
@@ -13,13 +21,43 @@ model_presets:
     num_layers: 28
     num_heads: 16
     mlp_ratio: 4.0
-    text_encoder: "Cosmos-Reason1"
+    adaln_lora_dim: 256
+    use_adaln_lora: true
+    use_qk_norm: true
+    crossattn_emb_channels: 1024
+    crossattn_proj_in_channels: 100352
+    use_crossattn_projection: true
+    patch_spatial: 2
+    patch_temporal: 1
+    concat_padding_mask: true
+    use_condition_mask: true
+    timestep_scale: 0.001
+    rf_shift: 5.0
+    rf_time_distribution: "logitnormal"
+    decoupled_time_prob: 0.5
+    rope_h_extrapolation_ratio: 3.0
+    rope_w_extrapolation_ratio: 3.0
+    rope_t_extrapolation_ratio: 1.0
+    rope_enable_fps_modulation: false
+    use_wan_fp32_strategy: true
+    cosmos_checkpoint_path: null
+    hf_text_model_name: null
+    text_encoder: "Cosmos-Reason1-7B"
+    text_dim: 1024
+    max_text_len: 512
     instruction_cache_enabled: true
     solver_schedule: "2v4a"
 
   turbo:
     backbone: "Cosmos-Predict2.5-2B-Turbo"
+    variant: "turbo"
+    scale: "2B"
     vae_type: "wan2.2"
+    vae_latent_channels: 48
+    vae_base_channels: 160
+    vae_dec_channels: 256
+    vae_dim_mult: [1, 2, 4, 4]
+    vae_num_res_blocks: 2
     spatial_compression: 16
     temporal_compression: 4
     tokens_per_frame_per_camera: 70
@@ -27,13 +65,78 @@ model_presets:
     num_layers: 28
     num_heads: 16
     mlp_ratio: 4.0
-    text_encoder: "Cosmos-Reason1"
+    adaln_lora_dim: 256
+    use_adaln_lora: true
+    use_qk_norm: true
+    crossattn_emb_channels: 1024
+    crossattn_proj_in_channels: 100352
+    use_crossattn_projection: true
+    patch_spatial: 2
+    patch_temporal: 1
+    concat_padding_mask: true
+    use_condition_mask: true
+    timestep_scale: 0.001
+    rf_shift: 5.0
+    rf_time_distribution: "logitnormal"
+    decoupled_time_prob: 0.5
+    rope_h_extrapolation_ratio: 3.0
+    rope_w_extrapolation_ratio: 3.0
+    rope_t_extrapolation_ratio: 1.0
+    rope_enable_fps_modulation: false
+    use_wan_fp32_strategy: true
+    cosmos_checkpoint_path: null
+    hf_text_model_name: null
+    text_encoder: "Cosmos-Reason1-7B"
+    text_dim: 1024
+    max_text_len: 512
     instruction_cache_enabled: true
     solver_schedule: "1v2a"
 
   tiny:
-    backbone: "GR00T2-Tiny-Debug"
+    backbone: "GR00T2-Tiny"
+    variant: "standard"
+    scale: "tiny"
+    vae_type: "wan2.1"
+    vae_latent_channels: 16
+    vae_base_channels: 16
+    vae_dec_channels: 16
+    vae_dim_mult: [1, 2, 2, 2]
+    vae_num_res_blocks: 1
+    spatial_compression: 8
+    temporal_compression: 4
+    tokens_per_frame_per_camera: 280
+    hidden_dim: 256
+    num_layers: 4
+    num_heads: 8
+    mlp_ratio: 4.0
+    adaln_lora_dim: 64
+    use_adaln_lora: true
+    use_qk_norm: true
+    crossattn_emb_channels: 256
+    crossattn_proj_in_channels: 256
+    use_crossattn_projection: true
+    patch_spatial: 2
+    patch_temporal: 1
+    concat_padding_mask: true
+    use_condition_mask: true
+    timestep_scale: 0.001
+    rf_shift: 5.0
+    text_encoder: "Cosmos-Reason1-Tiny"
+    text_dim: 256
+    max_text_len: 64
+    instruction_cache_enabled: true
+    solver_schedule: "2v4a"
+
+  tiny_turbo:
+    backbone: "GR00T2-Tiny-Turbo"
+    variant: "turbo"
+    scale: "tiny"
     vae_type: "wan2.2"
+    vae_latent_channels: 48
+    vae_base_channels: 16
+    vae_dec_channels: 16
+    vae_dim_mult: [1, 2, 2, 2]
+    vae_num_res_blocks: 1
     spatial_compression: 16
     temporal_compression: 4
     tokens_per_frame_per_camera: 70
@@ -41,60 +144,178 @@ model_presets:
     num_layers: 4
     num_heads: 8
     mlp_ratio: 4.0
+    adaln_lora_dim: 64
+    use_adaln_lora: true
+    use_qk_norm: true
+    crossattn_emb_channels: 256
+    crossattn_proj_in_channels: 256
+    use_crossattn_projection: true
+    patch_spatial: 2
+    patch_temporal: 1
+    concat_padding_mask: true
+    use_condition_mask: true
+    timestep_scale: 0.001
+    rf_shift: 5.0
     text_encoder: "Cosmos-Reason1-Tiny"
+    text_dim: 256
+    max_text_len: 64
+    instruction_cache_enabled: true
+    solver_schedule: "1v2a"
+
+  debug:
+    backbone: "GR00T2-Debug"
+    variant: "standard"
+    scale: "debug"
+    vae_type: "wan2.1"
+    vae_latent_channels: 16
+    vae_base_channels: 8
+    vae_dec_channels: 8
+    vae_dim_mult: [1, 1, 2, 2]
+    vae_num_res_blocks: 1
+    spatial_compression: 8
+    temporal_compression: 4
+    tokens_per_frame_per_camera: 280
+    hidden_dim: 128
+    num_layers: 2
+    num_heads: 4
+    mlp_ratio: 4.0
+    adaln_lora_dim: 32
+    use_adaln_lora: true
+    use_qk_norm: true
+    crossattn_emb_channels: 128
+    crossattn_proj_in_channels: 128
+    use_crossattn_projection: true
+    patch_spatial: 2
+    patch_temporal: 1
+    concat_padding_mask: true
+    use_condition_mask: true
+    timestep_scale: 0.001
+    rf_shift: 5.0
+    text_encoder: "Cosmos-Reason1-Debug"
+    text_dim: 128
+    max_text_len: 64
     instruction_cache_enabled: true
     solver_schedule: "2v4a"
 
 embodiments:
   yam:
-    tag: "YAM"
+    tag: "yam"
     state_dim: 32
     action_dim: 32
     action_horizon: 48
+    executed_horizon: 30
     control_hz: 30.0
-    num_cameras: 3
-    camera_names: ["top", "left_wrist", "right_wrist"]
+    num_cameras: 4
+    camera_names: ["top", "bottom", "left_wrist", "right_wrist"]
     scene_camera: "top"
+    gripper_indices: [9, 19]
+
+  umi_gripper:
+    tag: "umi_gripper"
+    state_dim: 20
+    action_dim: 20
+    action_horizon: 48
+    executed_horizon: 30
+    control_hz: 30.0
+    num_cameras: 4
+    camera_names: ["head", "bottom", "left_wrist", "right_wrist"]
+    scene_camera: "head"
+    gripper_indices: [9, 19]
+    shared_head_tag: "yam"
 
   dexter:
-    tag: "DEXTER"
+    tag: "dexter"
     state_dim: 62
     action_dim: 62
     action_horizon: 48
+    executed_horizon: 30
     control_hz: 30.0
     num_cameras: 3
     camera_names: ["head", "left_wrist", "right_wrist"]
     scene_camera: "head"
 
   dexumi:
-    tag: "DEXUMI"
-    state_dim: 46
-    action_dim: 46
+    tag: "dexumi"
+    state_dim: 34
+    action_dim: 50
     action_horizon: 40
+    executed_horizon: 24
     control_hz: 22.5
     num_cameras: 3
     camera_names: ["head", "left_wrist", "right_wrist"]
     scene_camera: "head"
 
-  g1:
-    tag: "G1"
-    state_dim: 64
-    action_dim: 64
-    action_horizon: 80
-    control_hz: 50.0
+  wuji:
+    tag: "wuji"
+    state_dim: 58
+    action_dim: 58
+    action_horizon: 48
+    executed_horizon: 30
+    control_hz: 30.0
     num_cameras: 3
     camera_names: ["head", "left_wrist", "right_wrist"]
     scene_camera: "head"
 
+  g1:
+    tag: "g1"
+    state_dim: 31
+    action_dim: 66
+    action_horizon: 80
+    executed_horizon: 50
+    control_hz: 50.0
+    num_cameras: 3
+    camera_names: ["head", "left_wrist", "right_wrist"]
+    scene_camera: "head"
+    gripper_indices: [64, 65]
+
   droid:
-    tag: "DROID"
-    state_dim: 8
-    action_dim: 8
-    action_horizon: 16
-    control_hz: 15.0
+    tag: "droid"
+    state_dim: 14
+    action_dim: 14
+    action_horizon: 48
+    executed_horizon: 30
+    control_hz: 30.0
     num_cameras: 3
     camera_names: ["ext1", "ext2", "wrist"]
     scene_camera: "ext1"
+    gripper_indices: [13]
+    dreamdojo_action_dim: 8
+
+  human_1m:
+    tag: "human_1m"
+    state_dim: 132
+    action_dim: 132
+    action_horizon: 48
+    executed_horizon: 30
+    control_hz: 30.0
+    num_cameras: 1
+    camera_names: ["head"]
+    scene_camera: "head"
+
+  robocasa:
+    tag: "robocasa"
+    state_dim: 32
+    action_dim: 32
+    action_horizon: 48
+    executed_horizon: 24
+    control_hz: 20.0
+    num_cameras: 3
+    camera_names: ["head", "left_wrist", "right_wrist"]
+    scene_camera: "head"
+    gripper_indices: [9, 19]
+
+  dreamdojo:
+    tag: "dreamdojo"
+    state_dim: 32
+    action_dim: 32
+    action_horizon: 48
+    executed_horizon: 30
+    control_hz: 30.0
+    num_cameras: 4
+    camera_names: ["top", "bottom", "left_wrist", "right_wrist"]
+    scene_camera: "top"
+    gripper_indices: [9, 19]
+    dreamdojo_action_dim: 32
 
 data_and_preprocessing:
   image_height: 224
@@ -102,7 +323,7 @@ data_and_preprocessing:
   history_duration_sec: 0.8
   history_fps: 5.0
   history_frames: 5
-  future_frames: 16
+  future_frames: 4
   max_packed_tokens: 32768
   visual_guidance:
     left_arm_rgb: [255, 0, 255]   # Magenta
@@ -129,14 +350,14 @@ data_and_preprocessing:
 
 pretraining:
   stage1:
-    description: "Single-View Video Generation Pretraining (Human-1M + Ego4D + Panda-70M)"
+    description: "Single-View Video Generation Pretraining (Human-1M + Robot Video)"
     lambda_video: 1.0
     lambda_action: 0.0
     lr: 1.0e-4
     weight_decay: 0.01
     grad_clip_norm: 1.0
   stage2:
-    description: "Multi-View Video-Action Pretraining (Human + Robot Datasets)"
+    description: "Multi-View Video-Action Pretraining (Human-1M 3D Hands + Robot Datasets)"
     lambda_video: 1.0
     lambda_action: 1.0
     lr: 5.0e-5
@@ -144,8 +365,8 @@ pretraining:
     grad_clip_norm: 1.0
   stage3:
     description: "Robot-Upweighted Action Refinement + Noisy-Prefix RTC Annealing"
-    lambda_video: 1.0
-    lambda_action: 2.0
+    lambda_video: 0.5
+    lambda_action: 1.0
     rtc_anneal_steps: 5000
     rtc_noise_sigma: 0.1
     rtc_prefix_delays: [4, 8]
@@ -157,6 +378,7 @@ post_training:
     rank: 32
     alpha: 32.0
     dropout: 0.0
+    target_mode: "all_linear"
     freeze_vae: true
     freeze_text_encoder: true
     freeze_state_action_mlps: true
@@ -238,8 +460,8 @@ agentic_and_humanoid:
   agentic:
     step_end_timeout_sec: 45.0
     vlm_check_interval_steps: 10
-    workspace_bounds_min: [-0.8, -0.8, 0.0]
-    workspace_bounds_max: [0.8, 0.8, 1.2]
+    workspace_bounds_min: [0.10, -0.65, 0.01]
+    workspace_bounds_max: [0.85, 0.65, 0.75]
   humanoid_g1:
     body_dof: 29
     s2_planner_hz: 0.2
@@ -256,7 +478,7 @@ agentic_and_humanoid:
 deployment_and_eval:
   serving:
     precision: "bf16"
-    solver_schedules: ["4v4a", "2v4a", "1v2a"]
+    solver_schedules: ["4v4a", "2v4a", "2v2a", "1v2a", "unipc"]
     streaming_vae_prefetch: true
     skip_video_decode_in_control: true
   rtc:
@@ -268,9 +490,9 @@ deployment_and_eval:
       free_space_transit: 2.5
       pre_grasp_alignment: 1.0
       contact_grasp: 1.0
-      transport: 2.0
+      transport: 2.2
       precision_place: 1.0
-      release_retract: 2.5
+      release_retract: 2.0
   gear_arena:
     base_elo: 1500.0
     elo_scale: 400.0

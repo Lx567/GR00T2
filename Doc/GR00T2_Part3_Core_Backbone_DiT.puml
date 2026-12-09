@@ -45,59 +45,59 @@ skinparam component {
 
 ' ==================== 1. 输入数据与去噪时间步注入 ====================
 package "1. 骨干网输入接口与去噪时间步编码 (Input Sequence & Timestep Modulation)" <<InPackage>> {
-    component "**多模态单序列输入 (Unified Multi-modal Sequence X)**\n[ Z_hist (历史视觉 Context) |\n  Z_future^(k) (未来待预测视觉 Latents) |\n  E_state (本体状态 Token) |\n  E_action^(k) (待去噪动作块 Tokens) ]\n* 形状: X ∈ R^(N_total × D), D = 2048 (Cosmos-Predict2.5-2B 维度)" as InSeq <<SeqIn>>
+    component "**多模态单序列输入 (`UnifiedSequenceAssembler`)**\n[ Z_hist (历史视觉 Context) | Z_future^(k) (未来视觉 Latents) | E_state (状态) | E_action^(k) (动作块) ]\n* 形状: `X ∈ R^(N_total × 2048)`；32k 变长打包通过 `build_packed_asymmetric_mask` (`cu_seqlens`/`sample_ids`) 隔离样本" as InSeq <<SeqIn>>
 
-    component "**连续去噪时间步 (Flow Matching Timestep τ)**\n* 归一化时间流: τ ∈ [0, 1]\n* 视频流时间步 τ_video 与 动作流时间步 τ_action (可异步解耦)" as InTimestep <<SeqIn>>
+    component "**连续流匹配噪声级别 (`RectifiedFlowSchedule`)**\n* σ: 1 → 0；`logitnormal` 采样 + `shift = 5.0`；训练时 `decoupled_time_prob = 0.5` 解耦 `(σ_v, σ_a)`\n* 干净条件段 `Z_hist, E_state, a_prefix` 始终 `σ = 0`" as InTimestep <<SeqIn>>
 
-    component "**自适应时间步调制发生器 (AdaLN-Zero Timestep Embedding)**\n* 正弦时间编码 (Sinusoidal Positional Embedding) + 2层 MLP\n* 生成缩放与位移参数: [γ, β, α] 用于调制每一个 Transformer Block" as AdaLNGen <<AdaLN>>
+    component "**低秩自适应调制 (`Timesteps` + `TimestepEmbedding` + `AdaLN-LoRA`, rank = 256)**\n* `timestep_scale = 0.001` → `[cos, sin]` → `t_embedding_norm (RMSNorm)` + 块内 `2048→256→3×2048`\n* 整网 28 层精确 **2.059B** (`standard_2b`) / **2.060B** (`turbo_2b`), **572/572** 兼容 `Cosmos-Predict2.5-2B`" as AdaLNGen <<AdaLN>>
 
-    component "**语言语义特征输入 (Cosmos-Reason1 Text Features)**\n* 矩阵: H_text ∈ R^(L_text × D_text)\n* 作为所有 Block 语言交叉注意力的全局 Key/Value 来源" as InText <<CrossAttn>>
+    component "**语言语义特征输入 (`CosmosReason1TextEncoder`)**\n* `crossattn_proj`: `100,352 → 1024 + GELU` + 布尔 `text_attention_mask` (零 PAD 泄漏)" as InText <<CrossAttn>>
 }
 
 ' ==================== 2. Cosmos-Predict2.5-2B 核心 DiT Block 结构 ====================
-package "2. 联合扩散 Transformer 块内部细部架构 (DiT Block Layer Structure × L 层)" <<DiT>> {
+package "2. 联合扩散骨干 (`GR00T2DiTBackbone` / `GR00T2DiTBlock` × 28 层, `load_cosmos_predict25_checkpoint`)" <<DiT>> {
 
-    component "**自适应层归一化 (AdaLN-Zero 1)**\n* 调制公式: X_norm = AdaLN(X, γ_1, β_1) = γ_1 ⊙ LayerNorm(X) + β_1" as BlockAdaLN1 <<AdaLN>>
+    component "**自适应层归一化 (`AdaLN-LoRA 1`, `elementwise_affine=False`)**\n* 调制公式: X_mod1 = (1 + γ_1) ⊙ LayerNorm(X) + β_1" as BlockAdaLN1 <<AdaLN>>
 
-    package "核心双向/单向多头注意力路由机制 (Attention Routing)" <<Attn>> {
-        component "**时空跨相机视觉自注意力 (Spatiotemporal Video Self-Attention)**\n* **注意力覆盖**: 历史所有相机帧 + 未来预测所有相机帧 (跨越时间与空间全连通)\n* **物理因果**: 建立多视点三维几何一致性与未来场景动态因果演化\n* **算子**: 闪存注意力 (FlashAttention-3) 加速计算" as VidSelfAttn <<VidAttn>>
+    package "单共享 DiT 非对称注意力路由 (`CosmosAttention` + `KVCacheConfig`)" <<Attn>> {
+        component "**单共享自注意力与非对称掩码 (`self_attn`)**\n* **共享权重**: 视觉、状态、动作共用 `q_proj, k_proj, v_proj, output_proj` + **QK-RMSNorm (eps=1e-6)**\n* **3D NTK RoPE (`VideoRopePosition3DEmb` / `MultiCameraVideoRopePosition3DEmb`)**: 历史 `t=0..T_h-1`, 未来 `t=T_h..T_h+T_f-1`\n* **视频+状态掩码**: `[Video + State]` 仅互看并写入 `(K_vs, V_vs)` 缓存，不看带噪动作" as VidSelfAttn <<VidAttn>>
 
-        component "**动作-视觉全局注意力 (Action-to-Video Attention) [核心机制]**\n* **Query**: 动作 Tokens E_action^(k)\n* **Key / Value**: 动作 Tokens + **所有视觉 Tokens (含正在生成的未来视频 Z_future^(k))**\n* **核心突破 (WAM vs VLA)**:\n  - 传统 VLA 动作仅以历史图像为条件；\n  - **GR00T 2 动作直接跟随模型在潜空间脑海中想象出来的未来物理世界！**\n  - 动作生成受到未来物体轨迹、手部接触因果演化的显式约束" as ActVidAttn <<ActAttn>>
+        component "**动作-视觉全局注意力 (`Action-to-Video` + `AttentionOpWithKVCache`)**\n* **Query**: 动作 Tokens `E_action^(k)` (共享 `q_proj`)\n* **Key / Value**: `[K_vs (历史+未来视觉+状态), K_action]`\n* **Cached Pass (`action_only_cached`)**: 仅计算动作 Token 并复用 `(K_vs, V_vs)`，**零视频/状态计算**" as ActVidAttn <<ActAttn>>
     }
 
     component "**残差连接与门控缩放 (Residual Add 1)**\n* X = X + α_1 ⊙ Attention_Out" as ResAdd1 <<AdaLN>>
 
-    component "**自适应层归一化 (AdaLN-Zero 2)**\n* X_norm2 = AdaLN(X, γ_2, β_2)" as BlockAdaLN2 <<AdaLN>>
+    component "**自适应层归一化 (AdaLN-LoRA 2)**\n* X_mod2 = (1 + γ_2) ⊙ LayerNorm(X) + β_2" as BlockAdaLN2 <<AdaLN>>
 
-    component "**语言交叉注意力层 (Language Cross-Attention)**\n* **Query**: 经自注意力混合后的视觉与动作 Tokens\n* **Key / Value**: 来自 Cosmos-Reason1 的指令特征 H_text\n* **作用**: 将高层任务语义和操作目标对齐注入物理世界与动作空间" as LangCrossAttn <<CrossAttn>>
+    component "**语言交叉注意力层 (`cross_attn` + QK-RMSNorm + `text_attention_mask`)**\n* **Query**: `X_mod2` (2048) | **Key / Value**: `H_text` (1024→2048)\n* 零 PAD Token 泄漏" as LangCrossAttn <<CrossAttn>>
 
     component "**残差连接 (Residual Add 2)**\n* X = X + α_2 ⊙ Cross_Attention_Out" as ResAdd2 <<AdaLN>>
 
-    component "**自适应层归一化 (AdaLN-Zero 3)**\n* X_norm3 = AdaLN(X, γ_3, β_3)" as BlockAdaLN3 <<AdaLN>>
+    component "**自适应层归一化 (AdaLN-LoRA 3)**\n* X_mod3 = (1 + γ_3) ⊙ LayerNorm(X) + β_3" as BlockAdaLN3 <<AdaLN>>
 
-    component "**前馈网络 (Feed-Forward Network / SwiGLU FFN)**\n* 扩展比例 4×, 采用 SwiGLU / GEGLU 门控非线性激活\n* 输出后经 α_3 门控并加回残差" as FFNBlock <<FFN>>
+    component "**前馈网络 (`GPT2FeedForward`, 2-Matrix GELU MLP) & `FinalLayer`**\n* `layer1: Linear(2048, 8192, bias=False)` → `GELU` → `layer2: Linear(8192, 2048, bias=False)`\n* 末层 `FinalLayer` 按 `(p1 p2 t C)` 精确 `unpatchify` 输出视频速度场" as FFNBlock <<FFN>>
 }
 
 ' ==================== 3. 流匹配去噪理论与联合训练目标 ====================
-package "3. 流匹配 (Flow Matching) 目标与向量场预测" <<Flow>> {
-    component "**流匹配数学基础 (Flow Matching Formulation)**\n* 线性最优传输路径: x_τ = (1 - τ) x_0 + τ x_1\n* 真实边际速度场: u_τ(x_1 | x_0) = x_1 - x_0\n* 网络联合输出双模态速度场: v_θ(X_τ, τ) = [ v_θ^(v) (视频向量场) , v_θ^(a) (动作向量场) ]" as FMTheory <<MathBox>>
+package "3. 流匹配 (Rectified Flow) 噪声减数据约定 (Eq. 10) 与三阶段联合训练目标" <<Flow>> {
+    component "**噪声减数据流匹配公式 (Noise-Minus-Data Convention, Whitepaper Eq. 10)**\n* 线性插值 (`σ: 1 → 0`, `ε ~ N(0, I)`): `x_σ = (1 - σ) x_data + σ ε`\n* **真实目标速度场**: `v_target = ε - x_data` (噪声减数据!)\n* **Eq. (10) 干净数据与噪声还原**: `x̂_data = x_σ - σ v_θ`, `ε̂ = x_σ + (1 - σ) v_θ`\n* 网络联合输出双模态速度场: `v_θ(X_σ, σ_v, σ_a) = [ v_θ^(v), v_θ^(a) ]`" as FMTheory <<MathBox>>
 
-    component "**联合优化多源损失函数 (Joint Flow Matching Loss)**\n* 视频流匹配损失: L_video(θ) = E || v_θ^(v) - (z_1 - z_0) ||²\n* 动作流匹配损失: L_action(θ) = E || v_θ^(a) - (a_1 - a_0) ||²\n* **总损失**: L(θ) = λ_v · L_video(θ) + λ_a · L_action(θ)\n* **多源动态权重**:\n  - 纯人类视频 (Human-1M): λ_a = 0 (仅反向传播世界模型视频演化)\n  - 机器人真机/遥操作数据 (Teleop/UMI): λ_v > 0 且 λ_a > 0 (联合更新)" as FMLoss <<MathBox>>
+    component "**联合优化损失与 Rank-32 LoRA (`GR00T2WorldActionModel` & `apply_lora_to_dit`)**\n* 视频流匹配损失: `L_video(θ) = E || v_θ^(v) - (ε_v - z_data) ||²`\n* 动作流匹配损失: `L_action(θ) = E || v_θ^(a) - (ε_a - a_data) ||²` (RTC 前缀掩码自动置 0)\n* **总损失**: `L(θ) = λ_v · L_video(θ) + λ_a · L_action(θ)`\n* **三阶段监督**: Stage 1 (`video_only=True, λ_a=0`) → Stage 2 (Human-1M 132-D + `action_valid_mask`) → Stage 3 (机器人加权)\n* **少样本微调**: `apply_lora_to_dit` (`LoRALinear`, r=32) + `merge_lora_weights` 无损合并" as FMLoss <<MathBox>>
 }
 
 ' ==================== 4. 推理阶段极速流匹配去噪与 K/V 缓存复用 ====================
 package "4. 极速推理去噪循环与 K/V 缓存复用 (Inference Denoising & KV Reuse)" <<Loop>> {
 
-    component "**极少步数收敛配方 (Few-Step Denoising)**\n* **标准版配方**: **2v4a** (2 步视频去噪 + 4 步动作去噪)\n* **Turbo轻量版**: **1v2a** (1 步视频去噪 + 2 步动作去噪)\n* 单一控制步内多步迭代循环" as StepRecipe <<Loop>>
+    component "**解耦少步去噪与 UniPC 求解器 (`2v4a`/`2v2a`/`1v2a` & `FlowUniPCMultistepScheduler`)**\n* **YAM (`GR00T 2`)**: `2v4a` | **Dexter**: `2v2a` / `1v2a` | **Unitree G1 (`GR00T2TurboModel`)**: `1v2a`\n* **高阶求解器**: 纯 PyTorch `FlowUniPCMultistepScheduler` (`order=2, bh2, shift=5.0`, 无 `diffusers` 依赖)\n* 精度拆分 (App. I.1): Joint Pass 投影/FFN 用校准 **FP8**; 归一化与 Action-Only 引擎保持 **BF16**" as StepRecipe <<Loop>>
 
-    package "交替 K/V 缓存复用管线 (Alternating Joint & Cached Passes)" {
-        component "**k=0 (Joint Pass)**\n* 全序列前向: 同时更新视频 Latents 与动作 Tokens\n* **缓存生成**: 将视频 Attention 的 Key 和 Value 存入专用显存缓冲区" as Pass0 <<Cache>>
+    package "交替 K/V 缓存复用管线 (Alternating Joint & Cached Passes, 2v4a)" {
+        component "**k=0 (Joint Pass, σ_v=1→0.5, σ_a=1→0.75)**\n* 全序列前向: 同时更新未来视频 Latents 与动作 Tokens\n* **缓存生成**: 将视频与状态 Attention 的 `(K_vs, V_vs)` 存入持久显存缓存" as Pass0 <<Cache>>
 
-        component "**k=1 (Cached Pass)**\n* **冻结视频更新**: 跳过视频潜变量计算\n* **K/V 复用**: 动作 Tokens 直接读取 k=0 缓存的视频 Key 和 Value\n* **收益**: 消除 70%+ 计算量，动作快速前进一步" as Pass1 <<Cache>>
+        component "**k=1 (Cached Pass, `action_only_cached`, BF16, σ_a=0.75→0.5)**\n* **零视频/状态计算**: 仅动作 Tokens 走 DiT\n* **K/V 复用**: 动作直接读取 k=0 缓存的视频与状态 `(K_vs, V_vs)`" as Pass1 <<Cache>>
 
-        component "**k=2 (Joint Pass)**\n* 联合更新: 再次同时更新视频与动作\n* **缓存刷新**: 用最新视频潜变量重构并覆盖 Key/Value 缓存" as Pass2 <<Cache>>
+        component "**k=2 (Joint Pass, σ_v=0.5→0, σ_a=0.5→0.25)**\n* 联合更新: 再次同时更新未来视频与动作\n* **缓存刷新**: 用最新视频与状态特征刷新 `(K_vs, V_vs)` 缓存" as Pass2 <<Cache>>
 
-        component "**k=3 (Cached Pass)**\n* 再次复用: 仅更新动作 Tokens，复用 k=2 的 Key/Value 缓存" as Pass3 <<Cache>>
+        component "**k=3 (Cached Pass, `action_only_cached`, BF16, σ_a=0.25→0)**\n* 再次复用: 仅更新动作 Tokens，复用 k=2 的 `(K_vs, V_vs)` 缓存" as Pass3 <<Cache>>
     }
 
     component "**去噪终止与特征分离 (Final Latents Extraction)**\n* 提取完全去噪的未来视频潜变量: z_future^*\n* 提取完全去噪的动作 Token 序列: E_action^*" as OutDenoised <<SeqIn>>

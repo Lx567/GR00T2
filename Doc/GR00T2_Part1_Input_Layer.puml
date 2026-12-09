@@ -48,7 +48,7 @@ package "1. 物理世界与人机交互源输入 (Physical & Interactive Sources
     }
 
     package "B. 交互系统与高层决策源 (Human & System 2)" {
-        component "**人机交互界面 / S2 推理智能体**\n* 自然语言交互终端 (Voice/Text Prompt)\n* Agentic S2 规划器 (GPT-6 Astra / DeepSeek R1)\n* 视觉引导 API (Visual Steering Generator)" as System2Source <<Text>>
+        component "**人机交互界面 / S2 推理智能体 (`agentic/` & `configs/default.yaml`)**\n* 自然语言交互终端 (Voice/Text Prompt) + `GR00T2Config.from_yaml(\"configs/default.yaml\")`\n* Agentic S2 规划器 (GPT-6 Astra / Qwen2.5-VL + `ASPIREOrchestrator`)\n* 视觉引导 API (`VisualSteeringHarness`)" as System2Source <<Text>>
     }
 
     package "C. 机器人本体编码器与总线 (Proprioceptive Hardware)" {
@@ -65,9 +65,9 @@ package "1. 物理世界与人机交互源输入 (Physical & Interactive Sources
 package "2. 输入特征预处理与空间标准化 (Preprocessing & Standardization Pipeline)" <<Preproc>> {
 
     package "视觉窗口截取与视觉引导合成 (Vision Pipeline)" {
-        component "**时间窗口切片与下采样 (Temporal Slicer)**\n* 截取过去时间范围: T_hist = 0.8 秒\n* 下采样频率: 5 fps (固定步长步进)\n* 观测帧序列: [t-4, t-3, t-2, t-1, t0] 共 5 帧历史观测\n* 空间缩放: 双线性插值至统一分辨率 224 × 320 RGB" as VideoSlicer <<Visual>>
+        component "**时间窗口切片与增强 (`MultiViewVideoSlicer` & `GR00T2VideoAugmentationPipeline`)**\n* 截取过去时间范围: T_hist = 0.8 秒 @ 5 fps → 5 帧 `[t-4..t0]`，统一仿射归一化至 `[-1, 1]`\n* 训练增强 (App. K.4.3): `SpatialCropResizeAugmentation` (95% 随机裁剪缩放 `224×320`) + `CodecAugmentation` (MP4V/JPEG)" as VideoSlicer <<Visual>>
         
-        component "**视觉引导标记注入 (Visual Steering Overlay)**\n* 触发条件: 当 System 2 激活视觉打点时在 t0 帧主视图像绘制\n* **操作臂颜色映射**:\n  - 左机械臂: 品红色 (Magenta, RGB: 255, 0, 255)\n  - 右机械臂: 青色 (Cyan, RGB: 0, 255, 255)\n* **几何语义标记**:\n  - 实心圆点 (● Disk): 抓取目标几何点 (Grasp Target)\n  - 十字线 (+ Cross): 释放/放置目标几何点 (Place Target)" as VisualSteering <<Steering>>
+        component "**视觉引导标记注入 (`VisualGuidanceOverlay` & `AutoVisualGuidanceLabeler`)**\n* 调用 `VisualGuidanceOverlay.render_marker_on_frame` 在主视相机 t0 帧绘制\n* `AutoVisualGuidanceLabeler`: 严格视锥 `[0, w-1]×[0, h-1]` 过滤 (不夹紧画框外抓点)\n* **品红色 (Magenta)** = 左臂 / **青色 (Cyan)** = 右臂；**实心圆点 (●)** = 抓取 / **十字 (+)** = 释放" as VisualSteering <<Steering>>
     }
 
     package "语言文本清洗与标准化 (Language Pipeline)" {
@@ -75,23 +75,23 @@ package "2. 输入特征预处理与空间标准化 (Preprocessing & Standardiza
     }
 
     package "本体感知数据重构与向量拼接 (Proprioception Pipeline)" {
-        component "**多本体状态打包器 (State Normalizer & Router)**\n* **YAM 双臂夹爪 (32-D)**:\n  - 双臂末端 6D 位姿 + 夹爪绝对宽度开度 [0, 1] (共 20 维)\n  - 双臂各 6 关节位置角度 (共 12 维)\n* **Dexter 灵巧手 (62-D)**:\n  - 基坐标系下双腕 6D 绝对位姿 + 臂关节角 (共 18 维)\n  - 左右手各 22-DoF Sharpa 关节角 (共 44 维)\n* **Unitree G1 人形**:\n  - 50 Hz 关节角度 + 全身动量 + IMU 姿态四元数\n* **DexUMI 触觉外骨骼**:\n  - 16-DoF 关节角 + 30 通道指尖力传感器数值" as StatePacker <<State>>
+        component "**规范多本体状态打包 (`DEFAULT_EMBODIMENT_SPECS`)**\n* **YAM (32-D)**: `[L_pos(3), L_rot6d(6), L_grip(1), R_pos(3), R_rot6d(6), R_grip(1), L_j(6), R_j(6)]` (夹爪 `9, 19`)\n* **UMI_GRIPPER (20-D)**: 共享 YAM 前 20 维 (`[0..19]`, 夹爪 `9, 19`)\n* **Dexter (62-D, 无臂关节)**: `2×9D` 双腕绝对位姿 + `2×22D` Sharpa 手部关节 (`Wuji`: `58-D`)\n* **Unitree G1 (31-D)**: `29D` 机身关节 + `2D` 夹爪 (`DROID`: `14-D`, `Human-1M`: `132-D`)\n* **DexUMI (34-D 状态 / 50-D 动作)**: `18D` 腕位姿 + `16-DoF` XHAND1 (+ `16D` 关节力矩)" as StatePacker <<State>>
     }
 
     package "带噪前缀与随机潜变量准备 (Noise & RTC Conditioning Pipeline)" {
-        component "**带噪前缀实时注入 (Noisy-Prefix RTC Injector)**\n* **训练阶段**: 向已提交执行前缀 a_committed 注入 σ=0.1 高斯噪声\n  (迫使网络克服对旧轨迹的惯性依赖，学习即时纠偏)\n* **推理阶段**: 保持 a_committed 为干净值 (保证相邻块无缝拼接)\n* **RL 阶段**: 注入 CPS (Coefficients-Preserving Sampling) 探索扰动" as RTCInjector <<Noise>>
+        component "**带噪前缀实时注入 (`NoisyPrefixRTCInjector`)**\n* **单源加噪**: 训练阶段向已提交前缀 `a_committed` 仅注入一次 `σ=0.1` 高斯噪声 (`prefix_already_noised=True`)\n  并通过 `build_action_loss_mask` 自动将 `[:, :d]` 损失掩码置 0\n* **推理阶段**: 保持 `a_committed` 为干净值 (`τ_prefix=0`) 实现无缝拼接\n* **RL 阶段**: `CoefficientsPreservingSampler` / `FlowSDESampler` 仅对 `exec` 动作注入探索扰动" as RTCInjector <<Noise>>
 
-        component "**未来初始噪声采样 (Latent Noise Initializer)**\n* 未来视频高斯潜变量: z_future^(0) ~ N(0, I)\n* 未来动作块高斯潜变量: a^(0) ~ N(0, I)" as LatentInit <<Noise>>
+        component "**未来初始噪声采样 (Latent Noise Initializer, σ: 1 → 0)**\n* 噪声减数据流匹配初值 (Eq. 10, σ_0 = 1.0):\n  - 未来视频高斯潜变量: z_future^(0) ~ N(0, I)\n  - 未来动作块高斯潜变量: a^(0) ~ N(0, I)" as LatentInit <<Noise>>
     }
 }
 
 ' ==================== 3. 标准化控制步多模态输入张量包 ====================
 package "3. 控制步多模态输入张量包 (Inputs @ Every Control Step Formatted Tensor Packet)" <<TensorPack>> {
-    component "**多视角历史视频张量 (Multi-view Video History Tensor)**\n* 形状: [B, N_cam, T_hist, C, H, W] = [B, 4, 5, 3, 224, 320]\n* 数据类型: uint8 / float32 (归一化至 [-1, 1])\n* 特点: 主视帧 t0 包含或不包含像素级引导标记" as OutTensorVideo <<Packer>>
+    component "**多视角历史视频张量 (Multi-view Video History Tensor)**\n* 形状: [B, N_cam, T_hist_pix, C, H, W] = [B, 4, 5, 3, 224, 320]\n* 经 4× 时间压缩 Wan VAE 编码后对应 `T_lat_hist = 1 + (5-1)/4 = 2` 历史潜帧\n* 数据类型: float32 (归一化至 [-1, 1])\n* 特点: 主视帧 t0 可叠加像素级引导标记 (Visual Steering)" as OutTensorVideo <<Packer>>
 
     component "**自然语言指令字符串 (Language Goal Prompt)**\n* 类型: String / Text String Sequence\n* 含义: 显式高层目标或单步操作指令" as OutTensorLang <<Packer>>
 
-    component "**本体状态特征向量 (Proprioceptive Vector)**\n* 形状: [B, D_state] (YAM: 32-D, Dexter: 62-D, G1: 动态)\n* 数据类型: float32 (按关节极限弧度/米归一化)" as OutTensorState <<Packer>>
+    component "**本体状态特征向量 (Proprioceptive Vector)**\n* 形状: [B, D_state] (`YAM=32`, `UMI=20`, `Dexter=62`, `DexUMI=34`, `Wuji=58`, `G1=31`, `DROID=14`, `Human-1M=132`)\n* 数据类型: float32 (按 `OfflineWindowQCView` 仅基于 QC 合格帧的统计量归一化)" as OutTensorState <<Packer>>
 
     component "**扩散初始潜变量与 RTC 条件 (Initial Latents & RTC Conditions)**\n* 视频扩散初始噪声: z_future^(0)\n* 动作扩散初始噪声: a^(0) ~ N(0, I)\n* RTC 动作前缀条件: a_prefix (已加噪或干净前缀)" as OutTensorNoise <<Packer>>
 }

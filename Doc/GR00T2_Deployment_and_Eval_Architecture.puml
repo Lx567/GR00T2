@@ -1,0 +1,93 @@
+@startuml GR00T2_Deployment_and_Eval_Architecture
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam shadowing false
+skinparam packageStyle rectangle
+allowmixing
+
+title NVIDIA GR00T 2 实时部署加速与 GearArena 统计评测架构 (groot2/deployment & groot2/evaluation)
+scale max 2600 width
+
+' ==================== 1. 推理加速与服务端/客户端 (serving.py) ====================
+package "1. 推理加速与客户端-服务端协议 (deployment/serving.py, App. I.1 & K.5)" as ServingPkg #E8F5E9 {
+    class FP8QuantizedLinear {
+        + forward(x) : SM 8.9 原生 torch._scaled_mm (float8_e4m3fn)
+    }
+    class FP8MixedPrecisionManager {
+        + quantize_model(wam) : 仅量化 Joint DiT 投影/FFN 与 VAE 1×1；Norm 与 Action-Only 严守 BF16
+    }
+    class CUDAGraphDiTRunner {
+        + capture_and_replay() : autocast(cache_enabled=False) 静态缓冲图捕获与复放
+    }
+    class AcceleratorEngine {
+        + infer(obs) : 文本/时间步缓存 + 2v4a/1v2a 交替 K/V 复用 + joint_passes/cached_passes 遥测
+        + verify_numerical_fidelity() : App. I.1 数值保真门控 (排除 RTC 前缀与填充)
+    }
+    class PolicyServer {
+        - manifest : DeploymentManifest (模型/形状/精度/GPU 版本校验)
+        + predict(req) : 支持 offload_text_encoder_to_cpu + SHA-256 潜变量摘要校验 + HTTP JSON-RPC
+    }
+    class RobotClient {
+        + prefetch_frames(wait=False) : 非阻塞 ThreadPool 预编码
+        + step_async() : 持久化 sess["committed_prefix"] + WaypointBuffer 过期时间戳丢弃
+    }
+
+    FP8MixedPrecisionManager *-- FP8QuantizedLinear
+    AcceleratorEngine *-- FP8MixedPrecisionManager
+    AcceleratorEngine *-- CUDAGraphDiTRunner
+    PolicyServer *-- AcceleratorEngine
+    RobotClient --> PolicyServer : 异步块请求与时间戳航点
+}
+
+' ==================== 2. Noisy-Prefix RTC (rtc_controller.py) ====================
+package "2. 实时分块平滑 Noisy-Prefix RTC (deployment/rtc_controller.py, App. I.2)" as RTCPkg #E3F2FD {
+    class NoisyPrefixRTCController {
+        + step_with_neural_policy(wam, obs) : 将干净队列前缀传入 model.predict_action_chunk
+        + c2_quintic_hermite_splice() : 可选显式 C^2 五次 Hermite 边界平滑
+    }
+    class JerkProfileArray {
+        + compute_cross_handoff_jerk() : 三模板 (b-3, b-2, b-1) 跨交接三阶差分跃度
+        + evaluate_episodes_handoff_jerk() : 排除 YAM (9,19) 夹爪; 输出 p95 与 peak
+    }
+
+    NoisyPrefixRTCController ..> JerkProfileArray
+}
+
+' ==================== 3. 相位条件化动作重定时 (phase_retiming.py) ====================
+package "3. 相位条件化动作重定时 (deployment/phase_retiming.py, App. I.3)" as RetimePkg #FFF3E0 {
+    class SubtaskPhasePredictor {
+        + forward(obs_feat) : 纯神经 self.net + feature_skip 预测子任务阶段
+        + fit_on_phase_annotations() : 基于时空对齐相位标注训练
+    }
+    class PhaseConditionedRetimer {
+        + retime_chunk() : natural_cubic_spline_interp (C^2 自然三次样条)
+        + optimize_cross_chunk_jerk() : 跨块跃度凸二次平滑
+    }
+    class AgenticSpeedScheduleSearcher {
+        + search(eval_fn) : 按阶段迭代搜索 1.0×~3.0× 加速倍率并在失败时回退
+    }
+
+    SubtaskPhasePredictor --> PhaseConditionedRetimer
+    AgenticSpeedScheduleSearcher --> PhaseConditionedRetimer
+}
+
+' ==================== 4. GearArena 统计评估与仿真相关性 (gear_arena.py) ====================
+package "4. GearArena 排行榜与 Sim-Real 相关性 (evaluation/gear_arena.py, App. D.4 & J.2.1)" as EvalPkg #FCE4EC {
+    class GearArenaEvaluator {
+        - anchor_weight : float = 1.0 (每模型 1 次固定锚点虚拟平局)
+        + expand_trials(SharedSceneTrial) : 丢弃 0-0 双败局; 平局记 0.5 胜
+        + fit_bradley_terry_mm() : Eqs. (4)-(5) Hunter MM 批拟合 (< 1e-9) + Eq. (6) 中心化 Elo
+        + compute_pair_task_weights() : Eq. (7) 每对每任务归一化 w_m
+        + bootstrap_leaderboard(B=500) : 任务聚类重采样 (每次重算 Eq.7; <3 任务隐藏 CI; Eq.8 P(A>B))
+        + compute_sim_real_correlation_and_noise_ceiling() : Eq. (21) 1,000 次二项模拟中位数上限
+    }
+}
+
+' ==================== 端到端闭环连接 ====================
+ServingPkg -right-> RTCPkg : 预测未来动作块
+RTCPkg -right-> RetimePkg : 跨块平滑后轨迹
+ServingPkg -down-> EvalPkg : 多策略盲测对局与 Sim/Real 成功率
+
+@enduml

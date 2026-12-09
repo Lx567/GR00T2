@@ -1,15 +1,31 @@
 """Core Model Architecture modules for NVIDIA GR00T 2 & GR00T 2 Turbo."""
 
 from groot2.models.dit import (
+    ActionChunkConditionedDiT,
     AdaLNZeroModulator,
+    AttentionOpWithKVCache,
+    CosmosAttention,
     DualPathJointAttention,
+    FinalLayer,
+    GPT2FeedForward,
     GR00T2DiTBackbone,
     GR00T2DiTBlock,
+    KVCacheConfig,
     LanguageCrossAttention,
+    MultiCameraVideoRopePosition3DEmb,
+    PatchEmbed,
+    RMSNorm,
     SwiGLUFFN,
     TimestepEmbedder,
+    TimestepEmbedding,
+    Timesteps,
+    VideoRopePosition3DEmb,
+    VideoSeqPos,
+    apply_rotary_pos_emb,
+    build_packed_asymmetric_mask,
 )
 from groot2.models.encoders import (
+    COSMOS_REASON1_SYSTEM_PROMPT,
     ActionDecoderMLP,
     ActionEncoderMLP,
     CosmosReason1TextEncoder,
@@ -18,25 +34,52 @@ from groot2.models.encoders import (
     StateEncoderMLP,
     UnifiedSequenceAssembler,
 )
-from groot2.models.vae import (
-    CameraViewEmbedding,
-    CausalConv3d,
-    FrozenVideoVAE,
-    SpatiotemporalRoPE3D,
-)
-from groot2.models.wam import (
-    GR00T2TurboModel,
-    GR00T2WorldActionModel,
+from groot2.models.lora import (
+    COSMOS_DEFAULT_LORA_TARGETS,
     LoRALinear,
     apply_lora_to_dit,
     merge_lora_weights,
 )
+from groot2.models.schedulers import (
+    FlowUniPCConfig,
+    FlowUniPCMultistepScheduler,
+    RectifiedFlowSchedule,
+    SchedulerOutput,
+)
+from groot2.models.vae import (
+    CACHE_T,
+    WAN21_MEAN,
+    WAN21_STD,
+    WAN22_MEAN,
+    WAN22_STD,
+    CameraViewEmbedding,
+    CausalConv3d,
+    CosmosTokenizerAdapter,
+    FrozenVideoVAE,
+    SpatiotemporalRoPE3D,
+    VAEStreamingCache,
+    Wan21VAEModel,
+    Wan22VAEModel,
+)
+from groot2.models.wam import GR00T2TurboModel, GR00T2WorldActionModel
 
 __all__ = [
+    # VAE & Tokenization (Wan 2.1 / Wan 2.2 / Cosmos-Tokenizer)
+    "CACHE_T",
+    "WAN21_MEAN",
+    "WAN21_STD",
+    "WAN22_MEAN",
+    "WAN22_STD",
+    "VAEStreamingCache",
     "CausalConv3d",
     "SpatiotemporalRoPE3D",
     "CameraViewEmbedding",
+    "Wan21VAEModel",
+    "Wan22VAEModel",
+    "CosmosTokenizerAdapter",
     "FrozenVideoVAE",
+    # Text & Embodiment Encoders
+    "COSMOS_REASON1_SYSTEM_PROMPT",
     "CosmosReason1TextEncoder",
     "StateEncoderMLP",
     "ActionEncoderMLP",
@@ -44,13 +87,36 @@ __all__ = [
     "EmbodimentRouter",
     "SequenceLayout",
     "UnifiedSequenceAssembler",
+    # Cosmos-Predict2.5-2B DiT Backbone & Primitives
+    "RMSNorm",
+    "GPT2FeedForward",
+    "apply_rotary_pos_emb",
+    "VideoRopePosition3DEmb",
+    "MultiCameraVideoRopePosition3DEmb",
+    "Timesteps",
+    "TimestepEmbedding",
+    "PatchEmbed",
+    "FinalLayer",
+    "KVCacheConfig",
+    "AttentionOpWithKVCache",
+    "VideoSeqPos",
+    "build_packed_asymmetric_mask",
+    "CosmosAttention",
+    "GR00T2DiTBlock",
+    "GR00T2DiTBackbone",
+    "ActionChunkConditionedDiT",
+    # Backwards-compatible DiT aliases
     "TimestepEmbedder",
     "AdaLNZeroModulator",
     "DualPathJointAttention",
     "LanguageCrossAttention",
     "SwiGLUFFN",
-    "GR00T2DiTBlock",
-    "GR00T2DiTBackbone",
+    # Rectified Flow, FlowUniPC, LoRA, & WAM
+    "RectifiedFlowSchedule",
+    "FlowUniPCConfig",
+    "SchedulerOutput",
+    "FlowUniPCMultistepScheduler",
+    "COSMOS_DEFAULT_LORA_TARGETS",
     "LoRALinear",
     "apply_lora_to_dit",
     "merge_lora_weights",

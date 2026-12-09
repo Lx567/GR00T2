@@ -1,5 +1,12 @@
 """NVIDIA GR00T 2 Generalist World-Action Model (WAM) Full System Implementation."""
 
+import os
+import sys
+
+# Guard against Intel OpenMP runtime clash (OMP: Error #15) between PyTorch and MKL NumPy on Windows
+if sys.platform == "win32":
+    os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
 from groot2.configs import (
     DEFAULT_EMBODIMENT_SPECS,
     EmbodimentSpec,
@@ -8,26 +15,45 @@ from groot2.configs import (
     get_embodiment_spec,
 )
 from groot2.models import (
+    ActionChunkConditionedDiT,
     ActionDecoderMLP,
     ActionEncoderMLP,
     AdaLNZeroModulator,
+    AttentionOpWithKVCache,
     CameraViewEmbedding,
+    CosmosAttention,
     CosmosReason1TextEncoder,
     DualPathJointAttention,
     EmbodimentRouter,
+    FinalLayer,
+    FlowUniPCMultistepScheduler,
     FrozenVideoVAE,
+    GPT2FeedForward,
     GR00T2DiTBackbone,
     GR00T2DiTBlock,
     GR00T2TurboModel,
     GR00T2WorldActionModel,
+    KVCacheConfig,
     LanguageCrossAttention,
     LoRALinear,
+    MultiCameraVideoRopePosition3DEmb,
+    PatchEmbed,
+    RectifiedFlowSchedule,
+    RMSNorm,
     SequenceLayout,
     StateEncoderMLP,
     SwiGLUFFN,
     TimestepEmbedder,
+    TimestepEmbedding,
+    Timesteps,
     UnifiedSequenceAssembler,
+    VideoRopePosition3DEmb,
+    VideoSeqPos,
+    Wan21VAEModel,
+    Wan22VAEModel,
     apply_lora_to_dit,
+    apply_rotary_pos_emb,
+    build_packed_asymmetric_mask,
     merge_lora_weights,
 )
 
@@ -41,6 +67,8 @@ __all__ = [
     "get_embodiment_spec",
     "GR00T2Config",
     "CameraViewEmbedding",
+    "Wan21VAEModel",
+    "Wan22VAEModel",
     "FrozenVideoVAE",
     "CosmosReason1TextEncoder",
     "StateEncoderMLP",
@@ -49,6 +77,21 @@ __all__ = [
     "EmbodimentRouter",
     "SequenceLayout",
     "UnifiedSequenceAssembler",
+    "RMSNorm",
+    "GPT2FeedForward",
+    "apply_rotary_pos_emb",
+    "VideoRopePosition3DEmb",
+    "MultiCameraVideoRopePosition3DEmb",
+    "Timesteps",
+    "TimestepEmbedding",
+    "PatchEmbed",
+    "FinalLayer",
+    "KVCacheConfig",
+    "AttentionOpWithKVCache",
+    "VideoSeqPos",
+    "build_packed_asymmetric_mask",
+    "CosmosAttention",
+    "ActionChunkConditionedDiT",
     "TimestepEmbedder",
     "AdaLNZeroModulator",
     "DualPathJointAttention",
@@ -56,6 +99,8 @@ __all__ = [
     "SwiGLUFFN",
     "GR00T2DiTBlock",
     "GR00T2DiTBackbone",
+    "RectifiedFlowSchedule",
+    "FlowUniPCMultistepScheduler",
     "LoRALinear",
     "apply_lora_to_dit",
     "merge_lora_weights",

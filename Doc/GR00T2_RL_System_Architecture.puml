@@ -20,22 +20,33 @@ package "1. 神经仿真与物理环境 (dreamdojo_env.py)" as EnvPkg #FFF9C4 {
         + tile(views) : Canvas
         + untile(canvas) : Views
         .. 尺寸规范 ..
-        YAM: 2x2 @ 480x640
-        DROID: 1x3 @ 192x960
+        YAM: 2x2 @ 480x640 (14-D)
+        DROID: 1x3 @ 192x960 (8-D)
+    }
+    class DreamDojoEmbodimentAdapter {
+        + map_proprio_to_embodiment(p)
+        + adapt_action_chunk(A_r) : g(A_r)
     }
     class ConditioningLatentNoiseAugmenter <<式 (20)>> {
         + perturb_latents(C) : C_tilde
         sigma in {0.0, 0.0245, 0.0480, 0.0925}
     }
     class DreamDojoLatentWorldModel <<式 (19)>> {
+        - backbone : ActionChunkConditionedDiT
         + rollout_chunk(C_r, A_r) : F_r
+        -- 真实流匹配 DiT (2.13B @ 2B) --
+        逐潜帧 4-动作条件化 + Rectified Flow Euler
+        KVCacheConfig + Wan VAE 因果缓存解码 (YAM)
         C_{r+1} = Tail_2([C_r, F_r])
     }
     class VideoMAERewardDetector {
-        + predict_success(video) : (p_succ, is_done)
+        - pos_embed : build_3d_sinusoidal_pos_embed
+        + predict_success(video, instr_idx) : (p_succ, is_done)
+        .. 支持 9 指令多头与 HF VideoMAE 加载 ..
     }
 
     DreamDojoEnv *-- MultiViewCanvasTiler
+    DreamDojoEnv *-- DreamDojoEmbodimentAdapter
     DreamDojoEnv *-- ConditioningLatentNoiseAugmenter
     DreamDojoEnv *-- DreamDojoLatentWorldModel
     DreamDojoEnv *-- VideoMAERewardDetector
@@ -44,44 +55,70 @@ package "1. 神经仿真与物理环境 (dreamdojo_env.py)" as EnvPkg #FFF9C4 {
 ' ==================== 2. 分布式缓冲与容灾 ====================
 package "2. 分布式缓冲与容灾机制 (online_infra.py)" as InfraPkg #ECEFF1 {
     class SharedExperienceBuffer {
-        - _group_buckets : Dict[g, List[Trajectory]]
-        + push_trajectory(traj, priority)
+        - _entries : OrderedDict[record_id, Entry]
+        + push_trajectory(traj, priority) : record_id
+        + update_priorities(record_ids, priorities)
         + pull_ready_groups(min_group_size) : List[Group]
-        + sample_prioritized(batch_size) : List[Trajectory]
+        + flush_to_lance(path) / pin_version(v)
+        + read_columns_from_lance(cols)
+    }
+    class DeltaWeightSync {
+        + extract_delta_state_dict() : LoRA(~0.7%)
+        + apply_delta_state_dict(delta)
+    }
+    class DynamicGPUPoolAllocator {
+        + allocate_phase_pools(total=80) : 40+40
     }
     class StatefulRLRecoveryManager {
-        + save_checkpoint(path, model, optimizer, buffer, memory_table)
-        + load_checkpoint(path, model, optimizer, buffer, memory_table)
+        + save_checkpoint(path, model, opt, buf, mem)
+        + classify_records_on_recovery() : reflected/discarded/eligible
+        .. 保存并恢复 CPU + CUDA RNG 状态 ..
     }
+    SharedExperienceBuffer ..> DeltaWeightSync
+    DynamicGPUPoolAllocator ..> StatefulRLRecoveryManager
 }
 
 ' ==================== 3. 主演进闭环: CPS-GRPO ====================
 package "3. 全参流匹配强化学习: CPS-GRPO (grpo_cps.py)" as GrpoPkg #E1BEE7 {
     class CoefficientsPreservingSampler <<式 (10)-(11)>> {
-        + compute_flow_data_and_noise_estimates()
+        + compute_flow_data_and_noise_estimates() : v = eps - a_data (sigma: 1->0)
         + sample_stochastic_step(a_k, v_k, sigma_k, sigma_{k+1})
-        -- 核心机制 --
-        执行段 H_e: 三角加权随机采样 + log pi_theta
-        未执行段 H_e:H: 确定性演化 (eta = 0)
+        -- 核心机制 (App. F.1.1) --
+        执行段 exec (前 H_e 行): CPS 仅向动作注入噪声 + log pi_theta
+        确定性/eta=0/sigma_next=0 时严格 s_k = 0.0
     }
-
+    class FlowSDESampler {
+        + sample_stochastic_step(a_k, v_k, sigma_k, sigma_{k+1})
+        .. DreamDojo 神经仿真反向 Fokker-Planck SDE ..
+    }
+    class JointVelocityPolicyAdapter {
+        + __call__(obs, z_k, a_k, mode)
+        .. 视口反拼接 + 16<->48 正交通道适配 + g_inv 本体映射 ..
+    }
+    class SceneSeedContextGrouper {
+        + make_context_id(task, scene_id, seed) : g
+    }
     class PersistentContextMemoryTable <<式 (12)-(14)>> {
-        - m_g : 持久化上下文记忆表
+        - m_g : 持久化上下文记忆表 (首访 h_g=0, 后续 h_g=2)
         + compute_group_raw_advantages() : 式 (12) 留一法基线
         + compute_batch_advantages() : 式 (13) 长度归一化 A_hat
-        + update_group_memory() : 式 (14) EMA更新 m_g <- 0.25*mu + 0.75*m_g
+        + update_group_memory() : 式 (14) 优势后更新 m_g <- 0.25*mu + 0.75*m_g
     }
 
     class GRPOCPSTrainer <<式 (15)>> {
-        + collect_episode(env) : GRPORolloutTrajectory
+        + collect_episode(env, reward_mode) : binary/stage_progress/sum
+        + verify_consistent_replay() : max_diff < 1e-4
         + update_from_trajectories(trajectories)
-        -- 核心损失机制 --
-        * 仅在 2v4a 联合步 K={0, 2} 评估截断代理目标
-        * 截断传递潜变量梯度 sg(a_t^(k)), sg(z_t^(k))
-        * AutoRL: L2 权重锚定 beta_anchor * ||theta - theta_pre||^2
+        -- 核心损失机制 (单共享 2.06B DiT) --
+        * 2v4a 交替: Joint (k=0,2) 写 (K_vs,V_vs); Cached (k=1,3) 复用
+        * consistent_replay_context 禁用 Dropout + 保持 FP32 RoPE
+        * compute_early_success_mask() + CPU 驻留 L2 权重锚定
     }
 
     GRPOCPSTrainer *-- CoefficientsPreservingSampler
+    GRPOCPSTrainer *-- FlowSDESampler
+    GRPOCPSTrainer *-- JointVelocityPolicyAdapter
+    GRPOCPSTrainer *-- SceneSeedContextGrouper
     GRPOCPSTrainer *-- PersistentContextMemoryTable
 }
 
@@ -93,8 +130,9 @@ package "4. GRPO 诱导自模仿微调 (self_imitation.py)" as SIPkg #C8E6C9 {
         + extract_samples() : List[SelfImitationSample]
     }
     class SelfImitationTrainer <<式 (16)>> {
-        - sft_policy : 重置为原始 SFT 权重
+        - sft_policy : 重置回原始 SFT 初始化 (reset_to_sft_init)
         + train_step(batch) : L_SI = lam_v * L_video + lam_a * L_action
+        .. 缺失视频目标设置 has_valid_video_target=False (绝不用零填充!) ..
     }
     SelfImitationTrainer ..> SuccessTrajectoryFilter
 }
@@ -111,12 +149,14 @@ package "5. 在线残差 SAC 快速适应 (residual_rl.py)" as SacPkg #B2EBF2 {
         支持关节欧氏相加 与 SE(3) 李代数矩阵指数映射合成
     }
     class SymmetricReplayMixBuffer {
+        - _online / _demo : collections.deque (O(1))
         + sample(batch_size) : 50% 在线回放 + 50% 离线演示
     }
     class OnlineResidualSACTrainer <<式 (18)>> {
-        - actor : ResidualGaussianActor
-        - critics : ClippedDoubleQCritic
-        + update_step() : SAC + 零残差先验 lam_0*||mu||^2 + 演示克隆惩罚 lam_bc
+        - actor : ResidualGaussianActor (压缩均值 max_delta*tanh(mu))
+        - critic : EnsembleQCritic (mean_q 用于式(18), min_q 用于 TD)
+        + act_step() / rollout_chunk() : 实时串联 BoundedResidualAccumulator
+        + update_step() : 可学 log_alpha + 压缩均值零先验/BC + 精确 so3_log_map
     }
 
     OnlineResidualSACTrainer *-- FrozenGR00T2FeatureAssembler

@@ -1,0 +1,148 @@
+@startuml GR00T2_Data_and_Infrastructure_Architecture
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam shadowing false
+skinparam packageStyle rectangle
+allowmixing
+
+title NVIDIA GR00T 2 数据引擎与训练基础设施架构 (groot2/data & groot2/infrastructure)
+scale max 2600 width
+
+' ==================== 1. 数据预处理与视觉引导 (preprocessing.py) ====================
+package "1. 多模态预处理与增强 (data/preprocessing.py)" as PreprocPkg #E8F5E9 {
+    class MultiViewVideoSlicer {
+        + normalize_to_minus_one_one(input_range)
+        + slice_history_and_future(video)
+        -- 仿射一致性 --
+        全片段统一尺度推断，杜绝历史/未来帧二次归一化
+    }
+    class GR00T2VideoAugmentationPipeline {
+        - crop : SpatialCropResizeAugmentation (95% 裁剪 → 224×320)
+        - codec : CodecAugmentation (PyAV MP4V / OpenCV JPEG)
+    }
+    class VisualGuidanceOverlay {
+        + render_marker_on_frame(frame, marker)
+        .. Magenta=左臂 / Cyan=右臂; ●=抓取 / +=释放 ..
+    }
+    class AutoVisualGuidanceLabeler {
+        + detect_transitions_for_arm(arm, forces, widths)
+        + extract_markers(proj_uv) : 严格视锥 [0, w-1]×[0, h-1] 过滤
+    }
+    class NoisyPrefixRTCInjector {
+        + __call__(actions, d) : 单源 σ=0.1 前缀加噪
+        + build_action_loss_mask(B, H, d) : 置零 [:, :d] 损失
+    }
+
+    MultiViewVideoSlicer ..> GR00T2VideoAugmentationPipeline
+    AutoVisualGuidanceLabeler ..> VisualGuidanceOverlay
+}
+
+' ==================== 2. Human-1M 量化质检 (human1m_qc.py) ====================
+package "2. Human-1M 量化质检 (data/human1m_qc.py)" as QCPkg #E0F2F1 {
+    class Human1MQuantitativeFilter <<Tab. 8>> {
+        + check_hands_in_fov(kp_3d, head_poses) : 21 关键点投影 + 世界→相机变换
+        + evaluate_trajectory() : 24 过去 + 48 未来滑窗 (5 项全过保留)
+        -- Tab. 8 阈值 --
+        头角速 ≤ 20°/s | 头平动 ≤ 0.2 m/s
+        指骨 MAD ≤ 0.05 | 腕速 ≤ 1.0 m/s | 双手入镜
+    }
+    class HumanDataStudioV132Validator <<Tab. 9>> {
+        + validate(episode) : HumanDataStudioV132Result
+        .. <5% 腕速≥0.40 m/s | ≤60% <0.03 m/s | 4.4cm 方块 0.8~1.2× | IoU>0.5 | 抖动≤4× ..
+    }
+}
+
+' ==================== 3. Flora VLM 数据引擎 (flora.py) ====================
+package "3. Flora VLM 数据引擎 (data/flora.py)" as FloraPkg #EDE7F6 {
+    class FloraTempSeg {
+        + segment_video(video, kinematics) : List[TemporalSegment]
+        .. 保留 VLM atomic_subtask 与边缘续接标签; 对齐 kinematics_fps; 支持双臂并行区间 ..
+    }
+    class FloraCaptioner {
+        - backend : Qwen25VLCaptionBackend / OpenAICompatibleVLMBackend
+        + caption_segment(frames) : [PRE]/[SEG]/[POST] 同步多视角拼接 + U2 自适应采样
+    }
+    class FloraRewarder {
+        + score_trajectory(frames, instr) : PAVA isotonic_monotonic_projection + select_l1_medoid
+        .. 无真实视觉/坐标证据时置 verified=False (不伪造 100% 成功!) ..
+    }
+    class FloraDataEngine {
+        + process_episode(video, kinematics)
+    }
+
+    FloraDataEngine *-- FloraTempSeg
+    FloraDataEngine *-- FloraCaptioner
+    FloraDataEngine *-- FloraRewarder
+}
+
+' ==================== 4. 消费驱动数据摄入 (ingestion.py) ====================
+package "4. 消费驱动流式摄入 (infrastructure/ingestion.py)" as IngestPkg #FFF3E0 {
+    class StorageAdmissionController <<App. K.6>> {
+        - _lock : threading.RLock
+        + try_admit(group_bytes) : resident + pending + headroom <= budget
+        + acquire_claim(group_id) / release_claim(group_id) : 引用计数回收触发背压
+    }
+    class DualBoundaryCheckpointManager {
+        + save_conversion_ckpt() / save_publication_ckpt()
+    }
+    class ConsumerDrivenIngestionPipeline {
+        + ingest(RawEpisodeUpload) : decode_video_file + is_valid_so3(R^T R - I) + Human1M QC
+    }
+
+    ConsumerDrivenIngestionPipeline *-- StorageAdmissionController
+    ConsumerDrivenIngestionPipeline *-- DualBoundaryCheckpointManager
+}
+
+' ==================== 5. 原生 LanceDS 三表存储与打包 (lanceds_loader.py) ====================
+package "5. 原生 LanceDS 三表存储与 32k 打包 (infrastructure/lanceds_loader.py)" as LancePkg #E3F2FD {
+    class LanceDSColumnarStore <<App. K.4.3>> {
+        + write_episode() / create_snapshot() : step.lance + episode.lance + media.lance
+        + load_snapshot() / read_step_range() : 原子 commit_manifest.json + 绕过 OS readahead
+    }
+    class OfflineWindowQCView {
+        + build_view(snapshot) : 仅用 quality_mask==True 计算 EmbodimentNormalizationStats
+        .. 固定窗口对齐 + FPS 重采样 + AST 哈希 view_id + 连续可用游程 ..
+    }
+    class DeterministicShardMixer {
+        + sample_step_batch(step) : 无放回确定性配方混采样
+    }
+    class VariableLengthSequencePacker {
+        + pack(samples, max_tokens=32768) : PackedSequenceBatch (真 FFD 降序装箱, 94.5% 填充)
+        + to_dit_varlen_kwargs() : cu_seqlens / sample_ids / 块对角非对称掩码
+    }
+
+    LanceDSColumnarStore --> OfflineWindowQCView
+    OfflineWindowQCView --> DeterministicShardMixer
+    DeterministicShardMixer --> VariableLengthSequencePacker
+}
+
+' ==================== 6. 三阶段训练与后训练调度 (trainer.py) ====================
+package "6. 三阶段训练与后训练调度 (infrastructure/trainer.py)" as TrainerPkg #FCE4EC {
+    class LossProportionalWindowSampler {
+        + evaluate_episode_windows(ep) : 确定性多 τ∈{0.25,0.5,0.75} 网格评估 (100 窗口)
+        + sample_windows(k)
+    }
+    class EMAModelTracker {
+        + update(model) / apply_to(model)
+    }
+    class GR00T2ThreeStageTrainer {
+        - config : TrainerConfig (BF16 AMP, grad_accum, WSD/Cosine LR, DeepSpeed ZeRO-2)
+        + set_stage(stage) : stage1 | stage2 | stage3 | lora | sft | h2s | visual_steering
+        + train_step(batch) : 单源 RTC 掩码 + 变长打包输入
+        + save_checkpoint() / load_checkpoint() : os.replace 原子读写 (恢复 Config+EMA+RNG)
+    }
+
+    GR00T2ThreeStageTrainer *-- LossProportionalWindowSampler
+    GR00T2ThreeStageTrainer *-- EMAModelTracker
+}
+
+' ==================== 跨包主数据流 ====================
+PreprocPkg -down-> IngestPkg : 视频增强与单源 RTC 掩码
+QCPkg -right-> IngestPkg : 表8/表9 质检掩码
+FloraPkg -down-> IngestPkg : 时序切分/祈使指令/奖励标注
+IngestPkg -down-> LancePkg : 消费释放并落盘至 3 表快照
+LancePkg -down-> TrainerPkg : 32k 变长 PackedSequenceBatch & 归一化统计
+
+@enduml

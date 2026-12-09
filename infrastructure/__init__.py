@@ -1,12 +1,14 @@
 """
-GR00T 2 Data & Training Infrastructure: LanceDS Columnar Store, Multi-Source Shard Mixer,
+GR00T 2 Data & Training Infrastructure: LanceDS 3-Table Columnar Store, Multi-Source Shard Mixer,
 32k Token Sequence Packer, Consumer-Driven Ingestion Pipeline, and 3-Stage Trainer.
 """
 
 from groot2.infrastructure.ingestion import (
     ConsumerDrivenIngestionPipeline,
+    DualBoundaryCheckpointManager,
     RawEpisodeUpload,
     StorageAdmissionController,
+    decode_video_file,
 )
 from groot2.infrastructure.lanceds_loader import (
     DatasetSnapshot,
@@ -34,8 +36,10 @@ __all__ = [
     "PackedSequenceBatch",
     "VariableLengthSequencePacker",
     "RawEpisodeUpload",
+    "DualBoundaryCheckpointManager",
     "StorageAdmissionController",
     "ConsumerDrivenIngestionPipeline",
+    "decode_video_file",
     "TrainerConfig",
     "build_deepspeed_zero2_config",
     "EMAModelTracker",

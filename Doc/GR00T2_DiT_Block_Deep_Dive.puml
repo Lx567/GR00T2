@@ -8,7 +8,7 @@ skinparam ArrowColor #37474F
 skinparam ArrowThickness 1.5
 skinparam componentStyle rectangle
 
-title **GR00T 2 单个 2B 扩散 Transformer 块 (DiT Block Layer) 极详细微观计算流图**
+title **GR00T 2 单个 `GR00T2DiTBlock` (`Cosmos-Predict2.5-2B`, 28层, 2.059B, 572/572 Keys) 微观计算流图**
 
 ' ==================== 样式定义 ====================
 skinparam package {
@@ -47,32 +47,32 @@ skinparam component {
 
 ' ==================== 0. 外部输入与条件注入 ====================
 package "0. 外部输入与时间步条件生成 (Inputs & Condition Ingestion)" <<Outer>> {
-    component "**上一层主干序列输入 X^(l-1)**\n* 形状: [B, N_total, D], D = 2048\n* 包含: 视觉Tokens (N_v) + 状态Token (1) + 动作Tokens (N_a)" as InputX <<InputNode>>
+    component "**上一层主干序列输入 `X^(l-1)` (`PatchEmbed` + `UnifiedSequenceAssembler`)**\n* 形状: [B, N_total, D], D = 2048 (16 heads × head_dim = 128)\n* 包含: 视觉 [Z_hist (τ=0), Z_fut (τ_v)] + 状态 (τ=0) + 动作 [Prefix(τ=0), Free(τ_a)]\n* 32k 变长打包由 `build_packed_asymmetric_mask` (`cu_seqlens`/`sample_ids`) 隔离" as InputX <<InputNode>>
     
-    component "**时间语义向量 h_time**\n* 形状: [B, D], D = 2048\n* 来源: Sinusoidal PE(τ) 经过 2层 MLP 得到" as InputHTime <<InputNode>>
+    component "**模态分组时间嵌入 (`Timesteps` + `TimestepEmbedding`)**\n* 形状: [B, G, D] & [B, G, 3D] (紧凑分组 G ≤ 5, 避免 [B, N, 9D] 显存爆炸)\n* 流程: `timestep_scale=0.001` → `[cos, sin]` → `TimestepEmbedding` + `t_embedding_norm (RMSNorm)`" as InputHTime <<InputNode>>
     
-    component "**语言语义特征矩阵 H_text**\n* 形状: [B, L_text, D_text]\n* 来源: 冻结 Cosmos-Reason1 VLM 文本编码器缓存" as InputHText <<InputNode>>
+    component "**语言语义特征矩阵 `H_text` (+ `text_attention_mask`)**\n* 形状: [B, L_text, 1024] (`crossattn_proj`: 100,352 → 1024 + GELU)\n* 来源: 冻结 `CosmosReason1TextEncoder` 缓存 + 布尔 PAD 掩码" as InputHText <<InputNode>>
 
-    component "**Block 专属线性投影头 (AdaLN Linear Projector)**\n* 权重矩阵: W_ada ∈ R^(D × 9D) = R^(2048 × 18432)\n* 一次性投影并切分生成 9 个调制向量:\n  [γ1, β1, α1 | γ2, β2, α2 | γ3, β3, α3]" as AdaLNProj <<Modulation>>
+    component "**低秩自适应调制头 (AdaLN-LoRA, rank = 256)**\n* 3 组独立低秩支路 (`adaln_modulation_{self_attn, cross_attn, mlp}`):\n  `SiLU → Linear(2048, 256, bias=False) → Linear(256, 3×2048, bias=False) + adaln_base`\n* 相比稠密 2048×18432 节省 >1.0B 参数，使整网精准匹配 **2.059B** (`572/572` keys)!\n* 输出 9 个分组调制向量: [β1, γ1, α1 | β2, γ2, α2 | β3, γ3, α3]" as AdaLNProj <<Modulation>>
 }
 
 ' ==================== 1. 子层一：自注意力阶段 (Self-Attention Phase) ====================
-package "1. 子层一：时空动作联合自注意力与调制 (Self-Attention Sub-Layer)" <<Sub1>> {
+package "1. 子层一：单共享 DiT 非对称自注意力与 K/V 缓存 (Shared Self-Attention Sub-Layer)" <<Sub1>> {
 
-    component "**基础层归一化 (Standard LayerNorm 1)**\n* 计算序列均值 μ 与方差 σ\n* X_norm = (X^(l-1) - μ) / √(σ² + ε)" as LN1 <<LN>>
+    component "**无仿射层归一化 (LayerNorm 1, elementwise_affine=False, eps=1e-6)**\n* X_norm = LayerNorm(X^(l-1)) (FP8 推理时保持高精度 BF16/FP32)" as LN1 <<LN>>
 
-    component "**时间步仿射调制 (Affine Scale & Shift 1)**\n* 调制公式: X_mod1 = (1 + γ1) ⊙ X_norm + β1\n* 物理含义: 依据去噪阶段动态放大/抑制宏观或微观特征通道" as Affine1 <<Affine>>
+    component "**模态分组仿射调制 (Grouped AdaLN Scale & Shift 1)**\n* X_mod1 = (1 + γ1) ⊙ X_norm + β1 (按模态段广播: Z_hist/State/Prefix 用 τ=0)" as Affine1 <<Affine>>
 
-    package "双模态注意力路由拓扑 (Dual-Path Attention Routing)" {
+    package "单共享 `CosmosAttention` (`self_attn` + QK-`RMSNorm` + `VideoRopePosition3DEmb` + `KVCacheConfig`)" {
         
-        component "**时空跨相机视觉自注意力 (Spatiotemporal Video Self-Attention)**\n* **序列划分**: 提取视觉 Tokens X_v ∈ R^(N_v × D)\n* **投影**: Q_v = X_v·W_Q^v, K_v = X_v·W_K^v, V_v = X_v·W_V^v\n* **全连通交互**: 历史 4 相机观测帧 + 正在生成的未来预测帧\n* **无因果遮挡**: 跨时空双向交互，构建完整 3D 物理因果演化\n* **算子**: FlashAttention-3 加速计算\n* 输出: Y_v = Softmax(Q_v·K_v^T / √d)·V_v" as VideoAttn <<AttnCore>>
+        component "**单共享 Q/K/V 投影 + QK-`RMSNorm` + 3D NTK RoPE**\n* **共享权重 (`q_proj, k_proj, v_proj ∈ R^(2048×2048)`, `bias=False`)** — 可挂载 Rank-32 `LoRALinear`\n* **QK-`RMSNorm` (`eps=1e-6`)**: 对每头 `Q, K ∈ R^(B×S×16×128)` 独立归一化保证流匹配稳定\n* **3D NTK RoPE (`VideoRopePosition3DEmb` / `MultiCameraVideoRopePosition3DEmb`, `dim_t=44, dim_h=42, dim_w=42`)**:\n  `apply_rotary_pos_emb` 仅对视觉 Q/K 旋转 (`Z_hist` `t=0..T_h-1` 严格先于 `Z_fut` `t=T_h..T_h+T_f-1`)" as VideoAttn <<AttnCore>>
 
-        component "**动作-视觉全局交叉注意力 (Action-to-Video Attention) [核心灵魂]**\n* **序列划分**: 提取动作 Tokens X_a ∈ R^(N_a × D)\n* **Query**: Q_a = X_a·W_Q^a (动作发出空间意图查询)\n* **Key/Value**: K_all = [K_v, K_a], V_all = [V_v, V_a]\n* **物理约束**: 动作 Tokens 既互相交互保持时序平滑，\n  **更全力 Attend 到正在生成的未来视频帧 (Imagined Future)！**\n* 输出: Y_a = Softmax(Q_a·K_all^T / √d)·V_all" as ActionAttn <<AttnCore>>
+        component "**非对称掩码 & `AttentionOpWithKVCache` 缓存复用**\n* **Joint Pass (`k=0, 2`)**:\n  - **Video + State Queries** 仅 Attend `[Video + State]` (不看带噪动作)\n  - **Action Queries** Attend `[Video + State + Action]`；写入 `(K_vs, V_vs)` 持久缓存\n* **Cached Pass (`k=1, 3`, `action_only_cached`, BF16 引擎)**:\n  - 零视频/状态计算! 仅计算动作 `Q_a, K_a, V_a` 并 Attend `[cached K_vs, K_a]` / `[cached V_vs, V_a]`" as ActionAttn <<AttnCore>>
     }
 
-    component "**注意力输出投影与重组 (Output Projection & Concat)**\n* 将更新后的 [Y_v, Y_state, Y_a] 沿序列拼合\n* Attn_Out = Concat(Y_v, Y_state, Y_a) · W_O" as AttnOutProj <<AttnCore>>
+    component "**共享注意力输出投影 (Shared Output Projection)**\n* Attn_Out = SDPA_Out · `output_proj` (bias=False; Joint Pass 支持 FP8)" as AttnOutProj <<AttnCore>>
 
-    component "**输出门控缩放 (Gate 1)**\n* 门控公式: Gated_Attn = α1 ⊙ Attn_Out\n* **Zero 初始化**: 训练初期 α1=0，相当于恒等映射，防止深层梯度爆炸" as Gate1 <<Gate>>
+    component "**输出门控缩放 (Gate 1)**\n* Gated_Attn = α1 ⊙ Attn_Out (Zero 初始化保证深层稳定)" as Gate1 <<Gate>>
 
     component "**残差相加 1 (Residual Add 1)**\n* X^(l-1/3) = X^(l-1) + Gated_Attn" as ResAdd1 <<Res>>
 }
@@ -80,25 +80,25 @@ package "1. 子层一：时空动作联合自注意力与调制 (Self-Attention 
 ' ==================== 2. 子层二：语言交叉注意力阶段 (Cross-Attention Phase) ====================
 package "2. 子层二：语言语义对齐与交叉注意力 (Language Cross-Attention Sub-Layer)" <<Sub2>> {
 
-    component "**基础层归一化 (Standard LayerNorm 2)**\n* X_norm2 = LayerNorm(X^(l-1/3))" as LN2 <<LN>>
+    component "**无仿射层归一化 (LayerNorm 2, eps=1e-6)**\n* X_norm2 = LayerNorm(X^(l-1/3))" as LN2 <<LN>>
 
-    component "**时间步仿射调制 (Affine Scale & Shift 2)**\n* X_mod2 = (1 + γ2) ⊙ X_norm2 + β2" as Affine2 <<Affine>>
+    component "**模态分组仿射调制 (Grouped AdaLN Scale & Shift 2)**\n* X_mod2 = (1 + γ2) ⊙ X_norm2 + β2" as Affine2 <<Affine>>
 
-    component "**语言交叉注意力计算 (Language Cross-Attention Core)**\n* **Query**: Q_cross = X_mod2 · W_Q^cross (来自机器人时空动作特征)\n* **Key/Value**: K_text = H_text·W_K^text, V_text = H_text·W_V^text\n* **算子**: Cross_Attn = Softmax(Q_cross · K_text^T / √d) · V_text · W_O^cross\n* **物理意义**: 将自然语言指令 (如 'Flip GR00T 1 to 2') 稠密对齐到空间和动作" as CrossAttnCore <<CrossCore>>
+    component "**语言交叉注意力 (Cosmos Cross-Attention + QK-RMSNorm + PAD Mask)**\n* **Query**: `q_proj(X_mod2)` (2048→2048) → `q_norm (RMSNorm)`\n* **Key/Value**: `k_proj(H_text), v_proj(H_text)` (**1024→2048**) → `k_norm (RMSNorm)`\n* **掩码**: 严格应用 `text_attention_mask` (零 PAD Token 泄漏)\n* **输出**: `output_proj(SDPA(Q, K_text, V_text))`" as CrossAttnCore <<CrossCore>>
 
-    component "**输出门控缩放 (Gate 2)**\n* Gated_Cross = α2 ⊙ Cross_Attn\n* **Zero 初始化**: 初始 α2=0，使模型平稳逐步接纳语言引导" as Gate2 <<Gate>>
+    component "**输出门控缩放 (Gate 2)**\n* Gated_Cross = α2 ⊙ Cross_Attn" as Gate2 <<Gate>>
 
     component "**残差相加 2 (Residual Add 2)**\n* X^(l-2/3) = X^(l-1/3) + Gated_Cross" as ResAdd2 <<Res>>
 }
 
-' ==================== 3. 子层三：前馈网络阶段 (Feed-Forward / SwiGLU Phase) ====================
-package "3. 子层三：非线性特征提炼前馈网络 (Feed-Forward Sub-Layer)" <<Sub3>> {
+' ==================== 3. 子层三：前馈网络阶段 (GPT2FeedForward GELU Phase) ====================
+package "3. 子层三：前馈网络阶段 (GPT2FeedForward GELU Sub-Layer)" <<Sub3>> {
 
-    component "**基础层归一化 (Standard LayerNorm 3)**\n* X_norm3 = LayerNorm(X^(l-2/3))" as LN3 <<LN>>
+    component "**无仿射层归一化 (LayerNorm 3, eps=1e-6)**\n* X_norm3 = LayerNorm(X^(l-2/3))" as LN3 <<LN>>
 
-    component "**时间步仿射调制 (Affine Scale & Shift 3)**\n* X_mod3 = (1 + γ3) ⊙ X_norm3 + β3" as Affine3 <<Affine>>
+    component "**模态分组仿射调制 (Grouped AdaLN Scale & Shift 3)**\n* X_mod3 = (1 + γ3) ⊙ X_norm3 + β3" as Affine3 <<Affine>>
 
-    component "**门控前馈网络 (SwiGLU FFN Core)**\n* **维度扩展**: D (2048) → 4D (8192) 甚至更宽\n* **门控计算**: FFN_Out = ( Swish(X_mod3 · W_gate) ⊙ (X_mod3 · W_up) ) · W_down\n* **物理意义**: 跨通道深度特征融合、动作动力学与视觉规律的非线性抽取" as FFNCore <<FFNCore>>
+    component "**双矩阵 GELU 前馈网络 (`GPT2FeedForward`) [Rank-32 `LoRALinear` 目标层]**\n* **精确结构 (非 SwiGLU!)**: `layer1: Linear(2048, 8192, bias=False)` → `GELU` → `layer2: Linear(8192, 2048, bias=False)`\n* **参数量**: `2 × 2048 × 8192 = 33.55M / block` (与 Cosmos-Predict2.5-2B 572/572 键名对齐)\n* **精度策略**: Joint Pass 支持 SM 8.9 校准 FP8 Tensor Core；Action-Only 引擎与 Norm 层保持 BF16" as FFNCore <<FFNCore>>
 
     component "**输出门控缩放 (Gate 3)**\n* Gated_FFN = α3 ⊙ FFN_Out\n* **Zero 初始化**: 初始 α3=0，保证极深层 DiT 初始稳定" as Gate3 <<Gate>>
 
@@ -119,11 +119,9 @@ AdaLNProj ..> Gate3   : 提供 [α3]
 ' 子层一数据流
 InputX --> LN1
 LN1 --> Affine1
-Affine1 --> VideoAttn : 拆分输入视觉 Tokens X_v
-Affine1 --> ActionAttn : 拆分输入动作 Tokens X_a
-VideoAttn --> ActionAttn : 传递视觉 Keys/Values (K_v, V_v) 供动作交叉 Attend
-VideoAttn --> AttnOutProj : 视觉更新特征 Y_v
-ActionAttn --> AttnOutProj : 动作更新特征 Y_a
+Affine1 --> VideoAttn : 共享 Q/K/V + QK-RMSNorm + 3D NTK RoPE
+VideoAttn --> ActionAttn : 非对称掩码 + 缓存 (K_vs, V_vs)
+ActionAttn --> AttnOutProj : 合并输出经共享 output_proj
 AttnOutProj --> Gate1
 Gate1 --> ResAdd1 : 经过 α1 门控加权
 InputX --> ResAdd1 : 跨层残差相加分支
@@ -146,7 +144,7 @@ Gate3 --> ResAdd3 : 经过 α3 门控加权
 ResAdd2 --> ResAdd3 : 跨层残差相加分支
 
 ' 最终输出
-interface "输出至下一 Block (Layer l+1) 或最终输出头\nX^(l) ∈ R^(B × N_total × D)" as OutputX
+interface "输出至下一 `GR00T2DiTBlock` 或 `FinalLayer` (`(p1 p2 t C)` unpatchify)\nX^(l) ∈ R^(B × N_total × D)" as OutputX
 ResAdd3 --> OutputX
 
 @enduml

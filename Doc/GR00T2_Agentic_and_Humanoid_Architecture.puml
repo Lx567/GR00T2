@@ -1,0 +1,83 @@
+@startuml GR00T2_Agentic_and_Humanoid_Architecture
+!theme plain
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "Microsoft YaHei"
+skinparam roundCorner 8
+skinparam shadowing false
+skinparam packageStyle rectangle
+allowmixing
+
+title NVIDIA GR00T 2 Agentic System 2 与 Unitree G1 人形全身控制架构 (groot2/agentic & groot2/humanoid)
+scale max 2600 width
+
+' ==================== 1. Agentic System 2 (groot2/agentic) ====================
+package "1. Agentic GR00T 2 — System 2 规划、MCP 与视觉引导 (groot2/agentic)" as AgenticPkg #E3F2FD {
+    class CaPPrimitivesLibrary {
+        - kinematics : YAM6DoFKinematics (6-DoF DH + LM DLS IK, 1.36e-16 m)
+        - robot : BimanualRobotState (32-D 规范状态, 夹爪 9,19; RGB-D 渲染)
+        + move_to_pose() / move_to_joints() / set_gripper() : 全轨迹双臂避碰
+        + drop_any_object() / retract_to_safe_pose() / flip_tractor() / pull_battatplane_tail()
+    }
+    class GR00T2MCPServer {
+        - context : AgentContextBundle (AGENTS.md / SKILL.md / task.md)
+        - _control_lock / _stop_event : 单控制工人锁与非阻塞抢占
+        + handle_jsonrpc() / serve_stdio() : initialize / tools/list / tools/call
+        + wam_act() : 4路×5帧历史 → 神经 WAM 动作块真机执行 (支持 step_callback)
+        + stop_wam() : 中段即时中断 WAM
+        + get_image() / get_robot_state() / localize_object() (RGB-D 投影反算 / SAM3)
+    }
+    class ASPIREOrchestrator {
+        - catalog : ASPIREProgramCatalog (SHA-256 技能库)
+        + decompose_task() : 动态场景+指令合成 / VLM 后端
+        + select_default_executor() : 30 开发种子对比 ASPIRE vs GR00T 2
+        + detect_execution_anomaly() : stall / clutter_jam / grasp_slip / grasp_miss
+        + execute_task() : 诚实后验恢复校验 (仅真实修复置 retry_succeeded=True)
+    }
+    class VisualSteeringHarness {
+        - detector : StepEndDetector (夹爪释放 ~1.5s / VLM / 45s 超时)
+        + plan_visual_steering_sequence() : Tab. 21 模板 + Magenta/Cyan ●/+ 标记
+        + execute_steered_subtask() : WAM 块执行中段闭环检测并即时触发 stop_wam()
+    }
+
+    GR00T2MCPServer *-- CaPPrimitivesLibrary
+    ASPIREOrchestrator --> GR00T2MCPServer : 编排 CaP 恢复与 WAM 调用
+    VisualSteeringHarness --> GR00T2MCPServer : 闭环视觉引导与中段抢占
+}
+
+' ==================== 2. Unitree G1 人形全身控制 (groot2/humanoid) ====================
+package "2. Unitree G1 S2-S1-S0 全身移动操作与 Real2Sim (groot2/humanoid)" as HumanoidPkg #FFF3E0 {
+    class FiniteScalarQuantizer {
+        + forward(z) : 整数 half_width = L//2 (L=32×2=64-D, 严格 [-1, 1] 双射)
+    }
+    class UniversalTokenModule {
+        + encode(traj) / decode(codes) : 多层残差时序编码器 (对齐官方 GEAR SONIC)
+    }
+    class SONICMotionTokenizer {
+        + encode_chunk() / decode_chunk() : 64-D SONIC 潜变量 + 2-D 夹爪旁路 (action_dim=66)
+    }
+    class SONICWholeBodyController {
+        - mj_model : unitree_mujoco/scene_29dof.xml (29-DoF + 60 STL 网格)
+        + step_50hz(sonic_token, gripper) : 50Hz SONIC → 20步 1000Hz PD 力矩闭环
+        + render_egocentric_cameras() : mujoco.Renderer 渲染 head + L/R wrists
+        .. 真实浮点底座 CoM/IMU 平衡控制 + 跌倒检测 + 精确力矩限幅 ..
+    }
+    class UnitreeG1LocoManipulationCoordinator {
+        - s1_model : GR00T2TurboModel (1 Hz 重规划, 80×66-D 块)
+        + run_episode() : S2 (目标十字准星) → S1 (Turbo) → S0 (SONIC 50Hz) → 1000Hz PD
+    }
+    class MuJoCoReal2SimGraspSimulator {
+        + evaluate_candidate(params) : 48 路并行双指抓取 + 抬升 + 30帧 F=mg 拉拽 + 100帧稳持
+    }
+    class CMAESReal2SimOptimizer {
+        + run_two_stage_fit() : Stage 1 (桌面 pos/h/yaw) → Stage 2 (物体 pos/ori)
+    }
+
+    SONICMotionTokenizer *-- UniversalTokenModule
+    UniversalTokenModule *-- FiniteScalarQuantizer
+    SONICWholeBodyController *-- SONICMotionTokenizer
+    UnitreeG1LocoManipulationCoordinator *-- SONICWholeBodyController
+    CMAESReal2SimOptimizer *-- MuJoCoReal2SimGraspSimulator
+    CMAESReal2SimOptimizer ..> UnitreeG1LocoManipulationCoordinator : 生成 250k 真实物理对齐仿真数据
+}
+
+@enduml

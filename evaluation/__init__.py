@@ -1,5 +1,5 @@
 """
-GearArena Leaderboard & Statistical Evaluation Package (Section 10, Appendices D.4 & F.5.3).
+GearArena Leaderboard & Statistical Evaluation Package (Sections 4.3, 4.5.2 & Appendices D.4, J.2.1).
 
 Exports:
 - `GearArenaEvaluator`
